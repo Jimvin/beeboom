@@ -1,0 +1,98 @@
+\ ===========================================================================
+\ Status bar: two rows of sixteen characters below the view, in both buffers
+\ ===========================================================================
+\ Messages live in the gaps of the muzzle flash picture: see mkassets.py.
+MSG_HEAD = 0                    \ in both sets: the headings
+MSG_READY = 32 : MSG_DIED = 64 : MSG_COMPLETE = 96 : MSG_ESCAPED = 128
+MSG_KILLED = 160 : MSG_REMAIN = 192 : MSG_DAMAGE = 224
+MSG_YOUGOT = 32 : MSG_GOTYOU = 64 : MSG_WINS = 96 : MSG_YOUWIN = 128
+MSG_JOIN = 160 : MSG_LEFT = 192 : MSG_SCORE = 224
+.msgt EQUB 0
+
+.message                        \ show message X for two seconds
+{
+    LDA #100 : STA msgt
+    LDA #&0F                    \ yellow
+.*putmsg
+    STA ink
+    LDA #VIEWROWS*2
+.*putline                       \ message X at row A/2
+    STA cury : LDA #0 : STA curx
+.*putrest
+.each
+    LDA sprflash+16,X : JSR putch
+    INX : TXA : AND #15 : BNE each
+    RTS
+}
+.number                         \ print A in three digits at column X
+{
+    STX curx
+    LDX #&FF : SEC
+.hundreds
+    INX : SBC #100 : BCS hundreds
+    ADC #100 : PHA
+    TXA : JSR digit
+    PLA
+.*number2                       \ A in two digits, where we are
+    LDX #&FF : SEC
+.tens
+    INX : SBC #10 : BCS tens
+    ADC #10 : PHA
+    TXA : JSR digit
+    PLA
+.*digit
+    ORA #48
+}
+.putch                          \ character A at curx,cury in colour ink; keeps X
+{
+    STX keepx
+    STA fontblk
+    LDX #LO(fontblk) : LDY #HI(fontblk) : LDA #10 : JSR OSWORD
+    LDA curx : LSR A : LSR A : LSR A : CLC : ADC cury : ADC #HI(SCREEN0) : STA t1+1
+    ADC #HI(SCREEN1-SCREEN0) : STA t2+1
+    LDA curx : ASL A : ASL A : ASL A : ASL A : ASL A : STA t1 : STA t2
+    LDA #0 : STA tmp
+.pair
+    LDX #0
+.line
+    LDA #0 : ASL fontblk+1,X : ROL A : ASL fontblk+1,X : ROL A : TAY
+    LDA pixels,Y : AND ink
+    LDY tmp : STA (t1),Y : STA (t2),Y
+    INC tmp : INX : CPX #8 : BNE line
+    LDA tmp : CMP #32 : BNE pair
+    INC curx
+    LDX keepx
+    RTS
+.pixels EQUB 0, &55, &AA, &FF
+.keepx EQUB 0
+}
+
+.hud
+{
+    LDA msgt : BEQ values
+    SEC : SBC dt : BCS running : LDA #0
+.running
+    STA msgt : BNE values
+    \ the message is over: put the headings back
+    LDX #MSG_HEAD
+    LDA #&03 : JSR putmsg       \ red
+.values
+    LDA #VIEWROWS*2+2 : STA cury
+    LDA #&3F : STA ink
+    LDA hp : CMP shown : BEQ hpsame
+    STA shown
+    CMP #30 : BCS healthy : LDX #&0F : STX ink
+.healthy
+    LDX #1 : JSR number
+    LDA #&3F : STA ink
+.hpsame
+    LDA ammo : CMP shown+1 : BEQ ammosame
+    STA shown+1 : LDX #7 : JSR number
+.ammosame
+    LDA left : LDX gmode : BEQ third : LDA frags
+.third
+    CMP shown+2 : BEQ same
+    STA shown+2 : LDX #12 : JSR number
+.same
+    RTS
+}

@@ -1,0 +1,259 @@
+\ ===========================================================================
+\ Econet deathmatch
+\
+\ There is no server.  Every machine broadcasts its own state, several times
+\ a second, in one Econet broadcast frame, which carries exactly 8 bytes and
+\ needs no handshake.  A lost frame therefore costs nothing but a moment's
+\ staleness, and players may come and go as they please.
+\
+\   0  bit 0 always 1, 1 dead, 2 moving, 3 leaving, 4-7 shots fired (count)
+\   1  x cell (5 bits), top 3 bits of x fraction
+\   2  y likewise
+\   3  next 4 bits of the x fraction, and of the y fraction
+\   4  heading
+\   5  alive: station last hit     dead: station that killed us
+\   6  bits 4-7 hits scored (count), 0-3 damage of the last one / 4
+\   7  frags
+\
+\ The sender is known from the frame itself.  The shooter decides whether a
+\ shot hits (it is what they saw); the victim keeps the score of their own
+\ health, and announces their own death.  As counts are compared rather than
+\ events sent, repeating a frame is harmless.
+\
+\ Each arena uses its own port, so separate games can share a network.
+\ ===========================================================================
+NETPORT = &5D                   \ arena A; B and C use the next two
+TXCTRL = &80
+SENDGAP = 4                     \ at least this many 50ths between frames
+TIMEOUT = 5                     \ seconds of silence before we drop a player
+
+
+.nethit                         \ we shot remote player X for A points
+    LSR A : LSR A : STA tmp
+    LDA hits : AND #&F0 : CLC : ADC #&10 : ORA tmp : STA hits
+    LDA ostn,X : STA target
+    RTS
+
+.network
+{
+    JSR receive
+    LDA vs : SEC : SBC lasttx : CMP #SENDGAP : BCC notyet
+    LDA #1 : JSR send
+.notyet
+    LDX #NREM-1
+.each
+    LDA otype,X : BEQ next
+    LDA otime,X : BEQ noshot            \ muzzle flash
+    SEC : SBC dt : BCS running : LDA #0
+.running
+    STA otime,X
+.noshot
+    LDA second : BEQ next
+    DEC oseen,X : BNE next
+    JSR drop
+.next
+    DEX : BPL each
+    \ TAB steps through the scores
+    LDA msgt : BNE out
+    LDX #K_TAB : JSR key : BEQ out
+    INC scorei
+    LDA scorei : AND #7 : TAX
+    LDA otype,X : BEQ out
+    STX slot : LDX #MSG_SCORE : JSR message
+    LDX slot : LDA ostn,X : JSR msgnum
+    LDX slot : LDA ofrags,X : LDX #13 : JSR number
+    LDA #40 : STA msgt
+.out
+    RTS
+}
+.drop                           \ player X has gone
+    STX slot
+    LDA #T_NONE : STA otype,X
+    LDX #MSG_LEFT
+.msgstn                         \ message X about the station in slot
+    JSR message
+    LDX slot : LDA ostn,X : JSR msgnum
+    LDX slot
+    RTS
+.msgnum                         \ put station A in the message
+    LDX #8 : JMP number
+
+\ --- Sending -----------------------------------------------------------------------------
+.send                           \ A = flags
+{
+    LDX pdead : BEQ alive : ORA #2
+.alive
+    LDX moving : BEQ still : ORA #4
+.still
+    STA tmp
+    LDA vs : STA lasttx
+    LDA shots : ASL A : ASL A : ASL A : ASL A : ORA tmp : STA netblk+4
+    LDA pxl : STA tmp : LDA pxh
+    ASL tmp : ROL A : ASL tmp : ROL A : ASL tmp : ROL A : STA netblk+5
+    LDA pyl : STA tmp2 : LDA pyh
+    ASL tmp2 : ROL A : ASL tmp2 : ROL A : ASL tmp2 : ROL A : STA netblk+6
+    LDA tmp2 : LSR A : LSR A : LSR A : LSR A : STA tmp2
+    LDA tmp : AND #&F0 : ORA tmp2 : STA netblk+7
+    LDA ang : STA netblk+8
+    LDA target : LDX pdead : BEQ hit : LDA killer
+.hit
+    STA netblk+9
+    LDA hits : STA netblk+10
+    LDA frags : STA netblk+11
+    LDA #TXCTRL : STA netblk
+    LDA port : STA netblk+1
+    LDA #&FF : STA netblk+2 : STA netblk+3      \ to everyone
+    LDA #&10
+}
+.netword
+    LDX #LO(netblk) : LDY #HI(netblk) : JMP OSWORD
+
+.netleave                       \ say goodbye, twice in case one is lost
+{
+    LDA #2 : STA tmp3
+.again
+    LDA #9 : JSR send
+    LDA vs : CLC : ADC #5
+.wait
+    CMP vs : BNE wait
+    DEC tmp3 : BNE again
+    LDX #NRX-1                  \ close our receive blocks
+.close
+    STX slot
+    LDA rxid,X : TAX : LDA #&34 : JSR OSBYTE
+    LDX slot : DEX : BPL close
+    RTS
+}
+
+\ --- Receiving ---------------------------------------------------------------------------
+.listen                         \ open receive block X (0 to NRX-1)
+{
+    STX slot
+    TXA : ASL A : ASL A : ASL A : ADC #LO(rxbuf) : STA netblk+5
+    TAY : LDA #0 : STA rxbuf-LO(rxbuf),Y        \ mark the buffer empty
+    CLC : TYA : ADC #8 : STA netblk+9
+    LDA #HI(rxbuf) : STA netblk+6 : STA netblk+10
+    LDA #&FF : STA netblk+7 : STA netblk+8 : STA netblk+11 : STA netblk+12
+    LDA #&7F : STA netblk+1
+    LDA port : STA netblk+2
+    LDA #0 : STA netblk+3 : STA netblk+4        \ from anyone
+    STA netblk
+    LDA #&11 : JSR netword
+    LDX slot : LDA netblk : STA rxid,X
+    RTS
+}
+.receive
+{
+    LDX #NRX-1
+.each
+    STX rxn
+    TXA : ASL A : ASL A : ASL A : TAY
+    LDA rxbuf,Y : BEQ next                      \ nothing yet
+    LDA rxid,X : TAX : LDY #0 : LDA #&33 : JSR OSBYTE
+    TXA : BPL next                              \ still arriving
+    LDX rxn : LDA rxid,X : STA netblk
+    LDA #&11 : JSR netword                      \ who sent it?
+    JSR packet
+    LDX rxn : JSR listen
+.next
+    LDX rxn : DEX : BPL each
+    RTS
+}
+
+.packet
+{
+    \ copy it to pkt
+    LDA rxn : ASL A : ASL A : ASL A : TAY : LDX #0
+.copy
+    LDA rxbuf,Y : STA pkt,X : INY : INX : CPX #8 : BNE copy
+    \ find the sender's slot, or a free one
+    LDX #NREM-1 : LDY #&FF
+.find
+    LDA otype,X : BEQ free
+    LDA ostn,X : CMP netblk+3 : BEQ known
+.look
+    DEX : BPL find
+    TYA : BMI ignore                            \ the arena is full
+    TAX
+    LDA pkt : AND #8 : BNE ignore
+    \ somebody new: note their counters so old events are not acted on
+    STX slot
+    LDA netblk+3 : STA ostn,X
+    LDA pkt : AND #&F0 : STA oshot,X
+    LDA pkt+6 : AND #&F0 : STA oseq,X
+    LDA #0 : STA otime,X
+    LDA #T_MARINE : STA otype,X
+    LDA pkt : AND #2 : BEQ joined
+    LDA #T_CORPSE : STA otype,X
+.joined
+    LDX #MSG_JOIN : JSR msgstn
+    JMP known
+.free
+    TXA : TAY : JMP look
+.ignore
+    RTS
+.known
+    STX slot
+    LDA #TIMEOUT : STA oseen,X
+    LDA pkt : AND #8 : BEQ staying
+    JMP drop
+.staying
+    LDA pkt+7 : STA ofrags,X
+    \ position
+    LDA pkt+1 : STA oxh,X : LDA pkt+3 : AND #&F0 : ORA #8
+    LSR oxh,X : ROR A : LSR oxh,X : ROR A : LSR oxh,X : ROR A : STA oxl,X
+    LDA pkt+2 : STA oyh,X : LDA pkt+3 : ASL A : ASL A : ASL A : ASL A : ORA #8
+    LSR oyh,X : ROR A : LSR oyh,X : ROR A : LSR oyh,X : ROR A : STA oyl,X
+    \ what they are doing
+    LDA pkt : AND #&F0 : CMP oshot,X : BEQ noshot
+    STA oshot,X
+    LDA #12 : STA otime,X
+    LDA #SND_FIRE : JSR sound
+.noshot
+    LDY #S_CHASE
+    LDA pkt : AND #4 : BNE walking : LDY #S_SLEEP
+.walking
+    LDA otime,X : BEQ notfiring : LDY #S_ATTACK
+.notfiring
+    TYA : STA ostate,X
+    \ have they just died?
+    LDA pkt : AND #2 : BEQ alive
+    LDA otype,X : CMP #T_CORPSE : BEQ counted
+    LDA #T_CORPSE : STA otype,X
+    LDA #SND_KILL : JSR sound
+    LDA pkt+5 : CMP mystn : BNE counted
+    INC frags
+    LDX #MSG_YOUGOT : JSR message
+    LDX slot : LDA ostn,X : LDX #13 : JSR number
+    LDX slot
+    LDA frags : CMP #FRAGLIMIT : BCC counted
+    LDA winok : BNE counted
+    LDA #6 : STA wint
+    LDX #MSG_YOUWIN : JSR message
+    LDA #250 : STA msgt
+    RTS
+.alive
+    LDA #T_MARINE : STA otype,X
+.counted
+    \ have they hit somebody?
+    LDA pkt+6 : AND #&F0 : CMP oseq,X : BEQ nohit
+    STA oseq,X
+    LDA pkt : AND #2 : BNE nohit
+    LDA pkt+5 : CMP mystn : BNE nohit
+    LDA pdead : BNE nohit
+    LDA ostn,X : STA killer
+    LDA pkt+6 : AND #15 : ASL A : ASL A : JSR hurtplayer
+    LDA pdead : BEQ nohit
+    LDX #MSG_GOTYOU : JSR message
+    LDA killer : LDX #13 : JSR number
+.nohit
+    \ have they won?
+    LDX slot
+    LDA ofrags,X : CMP #FRAGLIMIT : BCC nowin
+    LDA wint : ORA winok : BNE nowin
+    LDA #6 : STA wint
+    LDX #MSG_WINS : JSR msgstn
+    LDA #250 : STA msgt
+.nowin
+    RTS
+}

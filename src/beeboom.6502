@@ -1,0 +1,68 @@
+\ ===========================================================================
+\ BeeBooM - a Doom-style first person shooter for the BBC Micro, with
+\ Econet deathmatch.                                   Assemble with BeebAsm.
+\
+\ Memory while playing (Model B, 32K):
+\   0000-008F  variables   0100-0193, 0380-03DF  small tables
+\                                       0400-06FF  quarter-squares, low bytes
+\   0700-07FF  objects                  0900-0BFF  quarter-squares, high bytes
+\   0C00-0CFF  net buffers, tables      0E00-11FF  map, 32x32 bytes
+\   1200-15FF  reciprocal and distance-to-height tables
+\   1600-18FF  z buffer, column heights, texel tables
+\   1900-1AFF  NOT OURS: private workspace of the network filing system
+\   1B00-43FF  this program             4400-7FFF  two 7.5K screen buffers
+\ ===========================================================================
+INCLUDE "src/defs.6502"
+
+ORG &1B00
+.main_start
+    JMP init                    \ in the overlay, which the screen later covers
+
+INCLUDE "src/render.6502"
+INCLUDE "src/sprites.6502"
+INCLUDE "src/game.6502"
+INCLUDE "src/automap.6502"
+INCLUDE "src/hud.6502"
+.code_end
+
+\ What follows depends on the kind of game.  Both kinds are assembled for this
+\ address; the deathmatch one waits in the overlay (at dmset) until chosen.
+dmset = &7000
+.levels
+    SKIP LEVSIZE                                \ the arena chosen
+INCLUDE "src/net.6502"
+.net_end
+COPYBLOCK levels, net_end, dmset
+CLEAR levels, net_end
+ORG levels
+    INCBIN "build/lev_sp.bin"                   \ three levels of LEVSIZE bytes
+INCLUDE "src/single.6502"
+.single_end
+ASSERT net_end <= single_end
+
+ALIGN &100
+.textures   INCBIN "build/textures.bin"         \ 4 bright pages, 2 dark
+.sprset     INCBIN "build/sp_imp.bin"           \ 3 frames, corpse+medkit
+.sprflash   INCBIN "build/fl_sp.bin"            \ muzzle flash and messages
+.sprmisc    INCBIN "build/sp_misc.bin"          \ ammo+gun
+SPR_WALK1 = HI(sprset)
+SPR_WALK2 = HI(sprset)+1
+SPR_ATTACK = HI(sprset)+2
+SPR_DEADMED = HI(sprset)+3
+SPR_AMMOGUN = HI(sprmisc)
+SPR_FLASH = HI(sprflash)
+.main_end
+PRINT "code", ~main_start, "to", ~code_end, "net", ~net_end, "single", ~single_end, " data to", ~main_end, " free", ~(SCREEN0-main_end)
+ASSERT main_end <= SCREEN0
+
+ORG SCREEN0
+INCLUDE "src/init.6502"
+ASSERT P% <= dmset
+ORG dmset + ((net_end-levels+255) DIV 256)*256
+.overlay_end
+PRINT "overlay ends", ~overlay_end
+ASSERT overlay_end <= &7C00
+
+SAVE "BEEBOOM", main_start, overlay_end, &FF0000+main_start, &FF0000+main_start
+PUTTEXT "src/boot.txt", "!BOOT", 0
+PUTTEXT "build/readme.txt", "README", 0

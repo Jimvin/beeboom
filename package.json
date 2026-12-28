@@ -1,0 +1,14 @@
+{
+  "name": "beeboom",
+  "version": "1.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "A Doom-style raycasting FPS for the BBC Micro with Econet deathmatch",
+  "type": "module",
+  "engines": { "node": ">=24.15.0" },
+  "scripts": {
+    "test": "node tools/test-single.mjs && node tools/test-net.mjs",
+    "play": "node tools/play.mjs"
+  },
+  "dependencies": { "jsbeeb": "^3.6.0", "sharp": "^0.35.5" }
+}

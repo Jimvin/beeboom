@@ -1,0 +1,375 @@
+\ ===========================================================================
+\ The raycaster.  64 rays, one per byte column; each wall column is drawn
+\ straight from its texture by unrolled code, 104 lines high.
+\ ===========================================================================
+
+\ Address of view line L (0-103) in buffer 0, left half
+\ ( a character row is 512 bytes; X or Y adds column*8 )
+\ ---------------------------------------------------------------------------
+\ Unrolled drawing code.  The high bytes of all the STAs are patched to suit
+\ the buffer and the half of the screen (see patch).
+\ ---------------------------------------------------------------------------
+WSIZE = 18
+FSIZE = 20
+.wallcode                       \ wall: enter at row k, fall through to row 0
+FOR n, 0, HALF-1
+    k = HALF-1-n
+    u = 2*k
+    LDY vcur+k
+    LDA (t1),Y
+    STA SCREEN0 + ((HALF*2-2-u) DIV 8)*512 + ((HALF*2-2-u) MOD 8),X
+    STA SCREEN0 + ((HALF*2-1-u) DIV 8)*512 + ((HALF*2-1-u) MOD 8),X
+    LDA (t2),Y
+    STA SCREEN0 + ((HALF*2+u) DIV 8)*512 + ((HALF*2+u) MOD 8),X
+    STA SCREEN0 + ((HALF*2+1+u) DIV 8)*512 + ((HALF*2+1+u) MOD 8),X
+NEXT
+    RTS
+.fillcode                       \ ceiling and floor: row k outwards
+FOR k, 0, HALF-1
+    u = 2*k
+    LDA ceil1
+    STA SCREEN0 + ((HALF*2-2-u) DIV 8)*512 + ((HALF*2-2-u) MOD 8),X
+    LDA ceil2
+    STA SCREEN0 + ((HALF*2-1-u) DIV 8)*512 + ((HALF*2-1-u) MOD 8),X
+    LDA floor1
+    STA SCREEN0 + ((HALF*2+u) DIV 8)*512 + ((HALF*2+u) MOD 8),X
+    LDA floor2
+    STA SCREEN0 + ((HALF*2+1+u) DIV 8)*512 + ((HALF*2+1+u) MOD 8),X
+NEXT
+.fillend
+    RTS
+
+.filllo FOR k, 0, HALF : EQUB LO(fillcode + k*FSIZE) : NEXT
+.fillhi FOR k, 0, HALF : EQUB HI(fillcode + k*FSIZE) : NEXT
+
+\ Point the drawing code at buffer/half A (high byte of its first column)
+\ by adding the difference to every address
+.patch
+{
+    CMP wv : BNE needed : RTS
+.needed
+    TAX : SEC : SBC wv : STX wv : STA tmp
+    LDX #12*WSIZE
+.wl
+    FOR s, 0, 1
+      FOR i, 0, 3
+        o = wallcode + s*13*WSIZE + 6 + (i MOD 2)*3 + (i DIV 2)*8
+        CLC : LDA o,X : ADC tmp : STA o,X
+      NEXT
+    NEXT
+    TXA : SEC : SBC #WSIZE : TAX : BCS wl
+    LDX #12*FSIZE
+.fl
+    FOR s, 0, 1
+      FOR i, 0, 3
+        o = fillcode + s*13*FSIZE + 4 + i*5
+        CLC : LDA o,X : ADC tmp : STA o,X
+      NEXT
+    NEXT
+    TXA : SEC : SBC #FSIZE : TAX : BCS fl
+.done
+    RTS
+}
+
+\ ---------------------------------------------------------------------------
+\ Multiplication by quarter squares: a*b = F(a+b) - F(b-a)
+\ setmul fixes A (1-255) as one factor; mulhi then gives the high byte of
+\ A*Y, and mul16 the product in A (high) and tmp3 (low).
+\ ---------------------------------------------------------------------------
+.setmul
+    CMP #0 : BNE setmul1 : LDA #1
+.setmul1
+    STA m1l : STA m1h
+    EOR #&FF : CLC : ADC #1
+    STA m2l : STA m2h
+    RTS
+.mul8                           \ A*Y (A may be 0, counted as 1)
+    JSR setmul
+.mul16
+    SEC
+    LDA (m1l),Y : SBC (m2l),Y : STA tmp3
+    LDA (m1h),Y : SBC (m2h),Y
+    RTS
+
+\ Sine and cosine of angle A, as magnitude (0-255) and sign (bit 7)
+.sincos
+    PHA
+    JSR sine : STA sinm : STX sins
+    PLA : CLC : ADC #64
+    JSR sine : STA cosm : STX coss
+    RTS
+.sine
+{
+    TAX
+    AND #&7F : CMP #65 : BCC first
+    EOR #&7F : ADC #0           \ 128-A (carry is set)
+.first
+    TAY
+    LDA sintab,Y
+    RTS                         \ X = angle, whose bit 7 is the sign
+}
+
+\ ---------------------------------------------------------------------------
+\ Set up the fan of rays for this frame
+\ ---------------------------------------------------------------------------
+\ dir = 99*(cos,sin)  right = (-sin,cos)  first ray = dir - 80/99 * right
+\ step from ray to ray = right * 158/64
+.framesetup
+{
+    LDA ang : JSR sincos
+    \ rdx = 99 cos + 80 sin
+    LDA #0 : STA rdxl : STA rdxh : STA rdyl : STA rdyh
+    LDA #99 : JSR setmul
+    LDY cosm : JSR mul16 : LDX #0 : LDY coss : JSR addterm
+    LDY sinm : JSR mul16 : LDX #2 : LDY sins : JSR addterm
+    LDA #80 : JSR setmul
+    LDY sinm : JSR mul16 : LDX #0 : LDY sins : JSR addterm
+    LDY cosm : JSR mul16 : PHA : LDA coss : EOR #&80 : TAY : PLA
+    LDX #2 : JSR addterm
+    \ steps
+    LDA #0 : STA stxl : STA stxh : STA styl : STA styh
+    LDA #158 : JSR setmul
+    LDY sinm : JSR mul16 : JSR shift6
+    PHA : LDA sins : EOR #&80 : TAY : PLA : LDX #4 : JSR addterm
+    LDY cosm : JSR mul16 : JSR shift6
+    LDX #6 : LDY coss : JSR addterm
+    \ the cell we are in
+    LDA pyh : STA tmp
+    LDA #0 : LSR tmp : ROR A : LSR tmp : ROR A : LSR tmp : ROR A
+    ORA pxh : STA cell
+    LDA tmp : CLC : ADC #HI(map) : STA maphi
+    LDA #0 : STA mp
+    LDA #&FF : STA lastquad : STA lastlev
+    RTS
+.shift6                         \ (A,tmp3) >> 6
+    ASL tmp3 : ROL A : ROL tmp2 : ASL tmp3 : ROL A : ROL tmp2
+    STA tmp3 : LDA tmp2 : AND #3
+    RTS
+}
+.addterm                        \ rdx+X += (A,tmp3), or -= if Y bit 7 set
+{
+    CPY #&80 : BCS minus
+    PHA
+    LDA rdxl,X : ADC tmp3 : STA rdxl,X
+    PLA : ADC rdxh,X : STA rdxh,X
+    RTS
+.minus
+    STA tmp2
+    LDA rdxl,X : SBC tmp3 : STA rdxl,X
+    LDA rdxh,X : SBC tmp2 : STA rdxh,X
+    RTS
+}
+
+\ The rays have moved into another quadrant: choose the fraction of a cell
+\ to the first grid line each way, and the stepping code
+.setquad
+{
+    STA lastquad
+    LDA quad : AND #2 : TAX             \ bit 1: x negative
+    LDA pxl : CPX #0 : BNE xneg
+    EOR #&FF : CLC : ADC #1
+.xneg
+    CMP #0 : BNE xok
+    LDA #1 : CPX #0 : BNE xok : LDA #&FF
+.xok
+    STA x1l : STA x1h : EOR #&FF : CLC : ADC #1 : STA x2l : STA x2h
+    LDA quad : AND #1 : TAX
+    LDA pyl : CPX #0 : BNE yneg
+    EOR #&FF : CLC : ADC #1
+.yneg
+    CMP #0 : BNE yok
+    LDA #1 : CPX #0 : BNE yok : LDA #&FF
+.yok
+    STA y1l : STA y1h : EOR #&FF : CLC : ADC #1 : STA y2l : STA y2h
+    LDX lastquad
+    LDA ddalo,X : STA jv : LDA ddahi,X : STA jv+1
+    RTS
+}
+.ddalo EQUB LO(dda0), LO(dda1), LO(dda2), LO(dda3)
+.ddahi EQUB HI(dda0), HI(dda1), HI(dda2), HI(dda3)
+
+MACRO DDA xneg, yneg
+{
+.loop
+    LDA sdxl : CMP sdyl : LDA sdxh : SBC sdyh : BCS ystep
+    LDA sdxl : ADC ddxl : STA sdxl
+    LDA sdxh : ADC ddxh : STA sdxh
+    IF xneg : DEY : ELSE : INY : ENDIF
+    LDA (mp),Y : BEQ loop
+    JMP hitx
+.ystep
+    CLC
+    LDA sdyl : ADC ddyl : STA sdyl
+    LDA sdyh : ADC ddyh : STA sdyh
+    TYA
+    IF yneg
+      SBC #31 : TAY : BCS same : DEC mp+1       \ carry clear: takes 32
+    ELSE
+      ADC #32 : TAY : BCC same : INC mp+1
+    ENDIF
+.same
+    LDA (mp),Y : BEQ loop
+    JMP hity
+}
+ENDMACRO
+
+\ ---------------------------------------------------------------------------
+\ Cast and draw all 64 columns
+\ ---------------------------------------------------------------------------
+.render
+    JSR framesetup
+    LDA back : JSR patch
+    LDX #0 : STX col
+.colloop
+    \ next ray
+    CLC
+    LDA rdxl : ADC stxl : STA rdxl : TAX
+    LDA rdxh : ADC stxh : STA rdxh
+    CLC
+    LDA rdyl : ADC styl : STA rdyl
+    LDA rdyh : ADC styh : STA rdyh
+    \ magnitudes (1.0 = 197) and signs
+{
+    TXA : ASL A : LDA rdxh : ROL A : BCC pos : EOR #&FF
+.pos
+    TAX : BNE ok : INX
+.ok
+    STX mx : ROL quad
+    LDA reclo,X : STA ddxl : LDA rechi,X : STA ddxh
+}
+{
+    LDA rdyl : ASL A : LDA rdyh : ROL A : BCC pos : EOR #&FF
+.pos
+    TAX : BNE ok : INX
+.ok
+    STX my : ROL quad
+    LDA reclo,X : STA ddyl : LDA rechi,X : STA ddyh
+}
+    LDA quad : AND #3 : CMP lastquad : BEQ samequad
+    JSR setquad
+.samequad
+    \ distances along the ray to the first grid line each way
+    LDY ddxl
+    LDA (x1l),Y : CMP (x2l),Y : LDA (x1h),Y : SBC (x2h),Y : STA tmp
+    LDY ddxh : SEC
+    LDA (x1l),Y : SBC (x2l),Y : TAX
+    LDA (x1h),Y : SBC (x2h),Y : STA sdxh
+    CLC : TXA : ADC tmp : STA sdxl : BCC sx1 : INC sdxh
+.sx1
+    LDY ddyl
+    LDA (y1l),Y : CMP (y2l),Y : LDA (y1h),Y : SBC (y2h),Y : STA tmp
+    LDY ddyh : SEC
+    LDA (y1l),Y : SBC (y2l),Y : TAX
+    LDA (y1h),Y : SBC (y2h),Y : STA sdyh
+    CLC : TXA : ADC tmp : STA sdyl : BCC sy1 : INC sdyh
+.sy1
+    LDA maphi : STA mp+1
+    LDY cell
+    JMP (jv)
+
+.dda0 DDA 0,0
+.dda1 DDA 0,1
+.dda2 DDA 1,0
+.dda3 DDA 1,1
+
+\ A = wall type.  Distance is one step back; the texture column is where the
+\ ray crosses the wall: our own coordinate plus or minus distance*direction
+MACRO HIT sl,sh,dl,dh, mm, rh, pos
+{
+    SEC
+    LDA sl : SBC dl : STA tl
+    LDA sh : SBC dh : STA th
+    LDA mm : STA m1l : STA m1h
+    EOR #&FF : CLC : ADC #1 : STA m2l : STA m2h
+    LDY tl
+    LDA (m1l),Y : CMP (m2l),Y : LDA (m1h),Y : SBC (m2h),Y : STA tmp
+    LDY th : SEC
+    LDA (m1l),Y : SBC (m2l),Y : CLC : ADC tmp
+    BIT rh : BMI neg
+    CLC : ADC pos
+    JMP done
+.neg
+    EOR #&FF : SEC : ADC pos
+.done
+}
+ENDMACRO
+.hity                           \ hit a wall facing north or south: bright
+    ORA #&80 : STA (mp),Y : AND #7      \ it has now been seen
+    CLC : ADC #HI(textures)-1 : STA t1+1 : STA t2+1
+    HIT sdyl,sdyh,ddyl,ddyh, mx,rdxh,pxl
+    JMP gothit
+.hitx                           \ facing east or west: dark
+    ORA #&80 : STA (mp),Y : AND #7
+    CMP #3 : BCS lit : ADC #4           \ only the first two have dark versions
+.lit
+    CLC : ADC #HI(textures)-1 : STA t1+1 : STA t2+1
+    HIT sdxl,sdxh,ddxl,ddxh, my,rdyh,pyl
+.gothit
+    AND #&F0 : STA t1 : ORA #8 : STA t2
+
+    \ distance to height, and to z buffer units of 1/16 cell
+{
+    LDA th : CMP #4 : BCS far
+    LSR A : ROR tl : LSR A : ROR tl
+    LDX tl : TXA : LSR A : LSR A : LDY col : STA zbuf,Y
+    LDA neartab,X
+    JMP got
+.far
+    CMP #32 : BCC notmax
+    LDX #&FF : BNE farx
+.notmax
+    ASL tl : ROL A : ASL tl : ROL A : ASL tl : ROL A : TAX
+.farx
+    TXA : ASL A : BCC zok : LDA #&FF
+.zok
+    LDY col : STA zbuf,Y
+    LDA fartab,X
+.got
+    \ A = height level; fetch its texel rows if it has changed
+    CMP lastlev : BEQ same
+    STA lastlev : TAX
+    LDA vlevlo-1,X : STA p : LDA vlevhi-1,X : STA p+1
+    CPX #HALF : BCC small : LDX #HALF
+.small
+    STX rows
+    LDY rows : DEY
+.copy
+    LDA (p),Y : STA vcur,Y : DEY : BPL copy
+.same
+}
+    \ ceiling and floor, only where the last wall drawn in this buffer was taller
+    LDA col : ASL A : ASL A : ASL A : TAX
+{
+    LDA col : ORA backofs : TAY         \ index into colh
+    LDA colh,Y : CMP rows : BEQ nofill : BCS fill
+    LDA rows : STA colh,Y
+    JMP nofill
+.fill
+    PHA
+    LDA rows : STA colh,Y : TAY
+    LDA filllo,Y : STA call+1 : LDA fillhi,Y : STA call+2
+    PLA : CMP #HALF : BEQ tothetop
+    TAY : LDA filllo,Y : STA p : LDA fillhi,Y : STA p+1
+    LDY #0 : LDA #&60 : STA (p),Y       \ plant an RTS where to stop
+    JSR call
+    LDY #0 : LDA #&A5 : STA (p),Y
+    BNE nofill
+.tothetop
+    JSR call
+.nofill
+    LDY rows
+    LDA walllo-1,Y : STA wcall+1 : LDA wallhi-1,Y : STA wcall+2
+.wcall
+    JSR &FFFF
+}
+    INC col : LDA col : CMP #32 : BEQ half
+    CMP #64 : BEQ rendered
+    JMP colloop
+.call
+    JMP &FFFF
+.half
+    LDX back : INX : TXA : JSR patch
+    JMP colloop
+.rendered
+    RTS
+

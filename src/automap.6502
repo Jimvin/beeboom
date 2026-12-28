@@ -1,0 +1,60 @@
+\ ===========================================================================
+\ The map: hold SHIFT.  Rays set bit 7 of each wall they strike, so what has been
+\ seen is remembered in the map itself, and forgotten when a level is loaded.
+\ One byte across and three lines down for each cell, over the finished view.
+\ ===========================================================================
+.automap
+{
+    LDX #K_SHIFT : JSR key : BNE held : RTS
+.held
+    \ put ourselves in the map while we draw it: the cell ahead of us...
+    LDX pxh : LDA cosm : CMP #98 : BCC samex
+    INX : BIT coss : BPL samex : DEX : DEX
+.samex
+    STX tmp2
+    LDX pyh : LDA sinm : CMP #98 : BCC samey
+    INX : BIT sins : BPL samey : DEX : DEX
+.samey
+    TXA : JSR cellat : BNE facingwall
+    LDA #&86 : STA (p),Y
+.facingwall
+    LDA p : PHA : LDA p+1 : PHA
+    \ ...and our own
+    LDA pxh : STA tmp2 : LDA pyh : JSR cellat
+    LDA #&85 : STA (p),Y
+    STY mp : LDA #HI(map) : STA mp+1
+    LDA #4 : STA ys                     \ top line
+.row
+    LDX #0                              \ find this row's three lines
+.line
+    LDA ys : LSR A : LSR A : LSR A : ASL A : ADC back : STA stores+2,X
+    LDA ys : AND #7 : ORA #16*8 : STA stores+1,X
+    INC ys
+    INX : INX : INX : CPX #9 : BNE line
+    LDY #31 : LDX #31*8
+.cell
+    LDA (mp),Y : BMI seen
+    LDA #0 : BEQ stores
+.seen
+    STA colour+1
+.colour
+    LDA mapcols
+.stores
+    STA &FFFF,X : STA &FFFF,X : STA &FFFF,X
+    TXA : SEC : SBC #8 : TAX
+    DEY : BPL cell
+    LDA mp : CLC : ADC #32 : STA mp : BCC same : INC mp+1
+.same
+    LDA ys : CMP #4+96 : BNE row
+    \ take ourselves out again
+    LDY #0 : TYA : STA (p),Y
+    PLA : STA p+1 : PLA : STA p
+    LDA (p),Y : CMP #&86 : BNE wasntus
+    TYA : STA (p),Y
+.wasntus
+    \ the columns beneath need a full repaint
+    LDA backofs : ORA #16 : TAY : LDX #32 : LDA #HALF
+.mark
+    STA colh,Y : INY : DEX : BNE mark
+    RTS
+}

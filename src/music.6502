@@ -1,0 +1,128 @@
+\ ===========================================================================
+\ The title tune.  Part of the overlay, so it costs the game nothing.
+\ 32 bars round and round: a bar is 16 steps of 5 vertical syncs.
+\ Pitches are in the OS's quarter semitones; 0 is the lowest it can play.
+\ ===========================================================================
+T_BASS = 1 : T_STAB = 2 : T_ARP = 4 : T_TUNE = 8 : T_DRUM = 16 : T_PULSE = 32
+TUNEBASE = 20                   \ pitch of the home note, E
+
+\ Play until a key is pressed, and return it in A
+.tunekey
+{
+    LDA #19 : JSR OSBYTE                        \ wait for vertical sync
+    DEC tunewait : BNE nostep
+    LDA #5 : STA tunewait
+    JSR tunestep
+.nostep
+    LDA #&81 : LDX #0 : LDY #0 : JSR OSBYTE     \ INKEY(0)
+    BCS tunekey
+    TXA
+    RTS
+}
+\ Start from the top
+.tunestart
+{
+    LDX #0
+.env
+    TXA : PHA
+    CLC : ADC #LO(tuneenvs) : TAX : LDA #HI(tuneenvs) : ADC #0 : TAY
+    LDA #8 : JSR OSWORD
+    PLA : CLC : ADC #14 : TAX : CPX #56 : BNE env
+    LDA #0 : STA step : STA bar
+    LDA #1 : STA tunewait
+    RTS
+}
+\ Empty the sound buffers, which also stops what is playing
+.tunestop
+{
+    LDX #4
+.each
+    TXA : PHA
+    LDA #21 : JSR OSBYTE
+    PLA : TAX : INX : CPX #8 : BNE each
+    RTS
+}
+.tunestep
+{
+    LDA bar : LSR A : TAX : LDA tuneparts,X : STA part
+    LDA bar : AND #7 : TAX : LDA tuneroots,X : STA root
+    \ bass
+    LDA part : AND #T_BASS : BEQ nobass
+    LDX step : LDA tuneriff,X : BMI nobass
+    LDX #&11 : LDY #1 : JSR note
+.nobass
+    LDA part : AND #T_PULSE : BEQ nopulse
+    LDA step : AND #3 : BNE nopulse
+    LDX #&11 : LDY #1 : JSR note                \ A = 0, the root
+.nopulse
+    \ the second voice: stabs or arpeggios
+    LDA part : AND #T_STAB : BEQ nostab
+    LDX step : LDA tunestabs,X : BEQ nostab
+    LDA #7*4 : LDX #&12 : LDY #2 : JSR note
+.nostab
+    LDA part : AND #T_ARP : BEQ noarp
+    LDA bar : AND #3 : ASL A : ASL A : STA tunetmp
+    LDA step : AND #3 : ORA tunetmp : TAX
+    LDA tunearps,X : LDX #&12 : LDY #2 : JSR note
+.noarp
+    LDA part : AND #T_TUNE : BEQ notune
+    LDA bar : LSR A : LDA step : BCC first : ORA #16
+.first
+    TAX : LDA tunelead,X : BEQ notune
+    LDX #&13 : LDY #3 : JSR note
+.notune
+    \ drums: which noise, and how loud
+    LDA part : AND #T_DRUM : BEQ nodrum
+    LDX step : LDA tunedrums,X : BEQ nodrum
+    LDX #&10 : LDY #4 : CMP #4 : BNE hit
+    LDY #LO(-3)                                 \ the hi-hat is a quiet tick
+.hit
+    JSR play
+.nodrum
+    INC step : LDA step : CMP #16 : BCC done
+    LDA #0 : STA step
+    LDA bar : CLC : ADC #1 : AND #31 : STA bar
+.done
+    RTS
+.note                           \ A above the root...
+    CLC : ADC root
+.play                           \ pitch A, channel X, envelope or loudness Y
+    STA tuneblk+4 : STX tuneblk : STY tuneblk+2
+    LDX #0 : CPY #&80 : BCC positive : DEX
+.positive
+    STX tuneblk+3
+    LDY #2 : LDA tuneblk : CMP #&13 : BNE short : LDY #4
+.short
+    STY tuneblk+6                               \ twentieths of a second
+    LDX #LO(tuneblk) : LDY #HI(tuneblk) : LDA #7 : JMP OSWORD
+}
+.tuneblk EQUW 0, 0, 0, 0
+.tunewait EQUB 1
+.step EQUB 0
+.bar EQUB 0
+.part EQUB 0
+.root EQUB 0
+.tunetmp EQUB 0
+
+TA = T_BASS+T_STAB+T_DRUM : TB = T_BASS+T_ARP+T_DRUM : TC = TB+T_TUNE
+.tuneparts                      \ two bars each
+    EQUB T_PULSE+T_ARP, T_PULSE+T_ARP, TA, TA, TA, TA, TB, TB
+    EQUB TC, TC, TC, TC, TA, TB, TC, TC
+.tuneroots
+    FOR n, 1, 8 : EQUB TUNEBASE + 4*VAL(MID$(" 0 0-4-2 0 0 3-2", n*2-1, 2)) : NEXT
+.tuneriff                       \ &FF is a rest
+    EQUB 0,0,&FF,0, 12,&FF,0,&FF, 0,0,&FF,20, 24,20,12,&FF
+.tunestabs
+    EQUB 1,0,0,1, 0,0,1,0, 0,0,0,1, 0,0,0,0
+.tunearps
+    EQUB 48,60,76,60, 48,60,76,88, 48,60,76,60, 48,68,76,68
+.tunelead
+    EQUB 96,0,0,88, 0,0,76,0, 88,0,0,76, 0,0,68,0
+    EQUB 76,0,0,68, 0,0,60,0, 68,0,60,0, 48,0,0,0
+.tunedrums                      \ 6 kick, 5 snare, 4 hi-hat
+    EQUB 6,0,4,0, 5,0,4,0, 6,0,6,0, 5,0,4,0
+.tuneenvs
+    EQUB 1,1, 0,0,0, 0,0,0, 104,LO(-4),LO(-2),LO(-12), 104,64    \ bass
+    EQUB 2,1, 0,0,0, 0,0,0, 72,LO(-4),LO(-2),LO(-10), 72,32      \ stabs, arpeggios
+    EQUB 3,1, 0,0,0, 0,0,0, 96,LO(-1),LO(-1),LO(-3), 96,56       \ tune
+    EQUB 4,1, 0,0,0, 0,0,0, 112,LO(-7),LO(-7),LO(-20), 112,40    \ drums

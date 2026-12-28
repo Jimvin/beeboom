@@ -1,0 +1,540 @@
+\ ===========================================================================
+\ The game
+\ ===========================================================================
+K_LEFT = &E6 : K_RIGHT = &86 : K_UP = &C6 : K_DOWN = &D6
+K_Z = &9E : K_X = &BD : K_SPACE = &9D : K_RETURN = &B6 : K_TAB = &9F
+K_ESCAPE = &8F : K_SHIFT = &FF
+TURN = 224 : RADIUS = 60
+TILE_DOOR = 3 : TILE_EXIT = 4
+FIRETIME = 18 : DOORTIME = 60 : FRAGLIMIT = 10
+
+.frags  EQUB 0
+.flasht EQUB 0
+.moving EQUB 0
+.seed   EQUB 77
+.ndoors EQUB 0
+.nspawn EQUB 0
+.ticks  EQUB 0
+.wint   EQUB 0                  \ seconds of celebration left
+.winok  EQUB 0                  \ seconds before another win may be seen
+.backofs EQUB 0                 \ 0 or 64: which half of colh goes with back
+.mystn  EQUB 0                  \ our Econet station
+.port   EQUB NETPORT
+.shots  EQUB 0
+
+\ Vertical sync event
+.event
+    INC vs
+    RTS
+
+\ --- Entry from the overlay ----------------------------------------------------
+.game
+{
+    JSR clearscreen                             \ which wipes out the overlay
+    LDA #HI(SCREEN0) : STA back : STA wv
+    LDA vs : STA lastvs
+    JSR startlevel
+}
+
+.mainloop
+{
+    \ how long did the last frame take?
+    LDA vs : TAX : SEC : SBC lastvs : BEQ mainloop
+    STX lastvs
+    CMP #13 : BCC short : LDA #12
+.short
+    STA dt
+    CLC : ADC clock : STA clock
+    LDA ticks : CLC : ADC dt : LDX #0
+    CMP #50 : BCC part : SBC #50 : INX
+.part
+    STA ticks : STX second
+
+    LDX #K_ESCAPE : JSR key : BEQ playing
+    JMP quit
+.playing
+    LDA wint : BNE nocontrol
+    LDA pdead : BNE isdead
+    JSR control
+    JMP nocontrol
+.isdead
+    JSR dead
+.nocontrol
+    LDA gmode : BNE net
+    JSR imps
+    BMI both                    \ always: imps counts down past 0
+.net
+    JSR network
+.both
+    JSR doors
+    JSR items
+    JSR timers
+    JSR hud
+    \ the hidden buffer must really be hidden before we draw on it
+    LDA drawn
+.wait
+    CMP vs : BEQ wait
+    JSR render
+    JSR sprites
+    JSR gun
+    JSR automap
+    \ show it
+    LDA #12 : STA CRTC
+    LDA back : LSR A : LSR A : LSR A : STA CRTC+1
+    LDA #13 : STA CRTC
+    LDA back : ASL A : ASL A : ASL A : ASL A : ASL A : STA CRTC+1
+    LDA vs : STA drawn
+    LDA #HI(SCREEN0)+HI(SCREEN1) : SEC : SBC back : STA back
+    LDA backofs : EOR #64 : STA backofs
+    JMP mainloop
+}
+
+.clearscreen
+{
+    LDA #HI(SCREEN0) : STA p+1 : LDA #0 : STA p : TAY
+.page
+    STA (p),Y : INY : BNE page
+    INC p+1 : BPL page
+    LDX #127 : LDA #HALF                        \ force a full repaint
+.all
+    STA colh,X : DEX : BPL all
+    STX shown : STX shown+1 : STX shown+2       \ and of the numbers
+    RTS
+}
+
+\ Leave by way of a soft reset, which puts the machine back in order
+.quit
+{
+    LDA gmode : BEQ go
+    JSR netleave
+.go
+    LDA #229 : LDX #0 : LDY #0 : JSR OSBYTE
+    JMP (&FFFC)
+}
+
+.firekey                        \ is SPACE or RETURN down?
+    LDX #K_SPACE : JSR key : BNE keyed
+    LDX #K_RETURN
+.key                            \ is the key with INKEY number X down?
+    LDY #&FF : LDA #&81 : JSR OSBYTE
+    TXA
+.keyed
+    RTS
+
+.rnd
+{
+    LDA seed : ASL A : BCC ok : EOR #&1D
+.ok
+    STA seed
+    RTS
+}
+
+\ --- Levels ---------------------------------------------------------------------
+.startlevel
+{
+    LDA #LO(levels) : STA t1 : LDA #HI(levels) : STA t1+1
+    LDA gmode : BNE found                       \ only one arena is kept
+    LDA level : STA tmp
+.find
+    LDA tmp : BEQ found
+    CLC : LDA t1 : ADC #LO(LEVSIZE) : STA t1 : LDA t1+1 : ADC #HI(LEVSIZE) : STA t1+1
+    DEC tmp : BPL find
+.found
+    LDA level : ASL A : ASL A : TAX
+    LDY #0
+.colours
+    LDA levcols,X : STA ceil1,Y : INX : INY : CPY #4 : BNE colours
+    \ unpack the map, four cells to a byte
+    LDA #0 : STA mp : TAX : LDA #HI(map) : STA mp+1
+.byte
+    LDY #0 : LDA (t1),Y : STA tmp
+    INC t1 : BNE ph : INC t1+1
+.ph
+    LDA tmp : AND #3 : STA (mp),Y : LSR tmp : LSR tmp : INY : CPY #4 : BNE ph
+    CLC : LDA mp : ADC #4 : STA mp : BCC mh : INC mp+1
+.mh
+    INX : BNE byte
+    \ objects
+    LDX #NOBJ-1 : LDA #0
+.wipe
+    LDY gmode : BEQ all : CPX #NREM : BCC keep  \ opponents stay
+.all
+    STA otype,X
+.keep
+    DEX : BPL wipe
+    STA ndoors : STA nspawn : STA left
+    LDA #NACT : STA obj                         \ next item slot
+.object
+    LDY #0 : LDA (t1),Y : BNE P%+5 : JMP placed
+    AND #31 : STA ul : LDA (t1),Y : LSR A : LSR A : LSR A : LSR A : LSR A : STA uh
+    INY : LDA (t1),Y : STA tmp
+    CLC : LDA t1 : ADC #2 : STA t1 : BCC oh : INC t1+1
+.oh
+    LDA uh
+    CMP #1 : BEQ imp
+    CMP #4 : BEQ start
+    CMP #5 : BEQ door
+    CMP #6 : BEQ exit
+    \ medkit (2) or ammunition (3)
+    LDX obj : INC obj
+    CLC : ADC #T_MED-2
+    BNE place                                   \ always, as are those below
+.imp
+    LDX left : INC left
+    LDA #T_IMP
+.place
+    STA otype,X
+    LDA ul : STA oxh,X : LDA tmp : STA oyh,X
+    LDA #&80 : STA oxl,X : STA oyl,X
+    LDA #0 : STA ostate,X : STA otime,X
+    LDA #50 : STA ohp,X
+    BNE object
+.start
+    LDX nspawn : LDA ul : STA spawns,X : LDA tmp : STA spawns+1,X
+    INX : INX : STX nspawn
+.loop
+    JMP object
+.door
+    LDX ndoors : INC ndoors
+    LDA ul : STA doorx,X : LDA tmp : STA doory,X
+    LDA #0 : STA doort,X
+    BEQ loop
+.exit
+    LDA ul : STA tmp2 : LDA tmp : JSR cellat
+    LDA #TILE_EXIT : STA (p),Y
+    BNE loop
+.placed
+    LDX #MSG_READY : LDA gmode : BNE spawn
+    STA kills : STA damage : STA secs : STA mins                      \ A is 0
+    JSR message
+}
+\ Put the player on a start position
+.spawn
+{
+.again
+    JSR rnd : AND #14 : CMP nspawn : BCS again
+    TAX
+    LDA spawns,X : STA pxh : LDA spawns+1,X : STA pyh
+    LDA #&80 : STA pxl : STA pyl
+    \ face the middle of the map
+    LDX #0
+    LDA pyh : CMP #16 : BCS lower
+    LDX #32 : LDA pxh : CMP #16 : BCC set
+    LDX #96 : BNE set
+.lower
+    LDX #224 : LDA pxh : CMP #16 : BCC set
+    LDX #160
+.set
+    STX ang
+    LDA #0 : STA pdead : STA firet
+    LDA gmode : BEQ single
+    LDA #100 : STA hp : LDA #20 : STA ammo
+.single
+    RTS
+}
+\ Fetch map cell x=tmp2, y=A.  Leaves its address in p with Y=0; keeps X
+.cellat
+    STA tmp3 : LDA #0
+    LSR tmp3 : ROR A : LSR tmp3 : ROR A : LSR tmp3 : ROR A
+    ORA tmp2 : STA p
+    LDA tmp3 : ADC #HI(map) : STA p+1           \ carry is clear
+    LDY #0 : LDA (p),Y : AND #7         \ without the seen bit
+    RTS
+
+\ --- The player --------------------------------------------------------------------
+.control
+{
+    LDA #0 : STA mvxl : STA mvxh : STA mvyl : STA mvyh : STA moving
+    \ turning
+    LDA dt : LDY #TURN : JSR mul8 : ASL tmp3 : ROL A : STA tmp
+    LDX tmp3 : STX tmp2
+    LDX #K_LEFT : JSR key : BEQ notleft
+    SEC : LDA angl : SBC tmp2 : STA angl : LDA ang : SBC tmp : STA ang
+.notleft
+    LDX #K_RIGHT : JSR key : BEQ notright
+    CLC : LDA angl : ADC tmp2 : STA angl : LDA ang : ADC tmp : STA ang
+.notright
+    LDA dt : ASL A : ASL A : ASL A : ASL A : STA speed
+    LDX #K_UP : JSR key : BEQ notup
+    LDA ang : JSR addmove
+.notup
+    LDX #K_DOWN : JSR key : BEQ notdown
+    LDA ang : EOR #128 : JSR addmove
+.notdown
+    LDX #K_Z : JSR key : BEQ notz
+    LDA ang : SEC : SBC #64 : JSR addmove
+.notz
+    LDX #K_X : JSR key : BEQ notx
+    LDA ang : CLC : ADC #64 : JSR addmove
+.notx
+    LDX #3
+.out
+    LDA pxl,X : STA exl,X : DEX : BPL out
+    JSR trymove
+    LDX #3
+.in
+    LDA exl,X : STA pxl,X : DEX : BPL in
+    LDA touch : CMP #TILE_EXIT : BNE notexit
+    LDA gmode : BNE notexit
+    JMP nextlevel
+.notexit
+    \ shooting
+    LDA firet : BNE done
+    JSR firekey : BEQ done
+    LDA ammo : BEQ done
+    DEC ammo
+    LDA #FIRETIME : STA firet
+    INC shots
+    LDA vs : EOR seed : BNE seeded : LDA #1
+.seeded
+    STA seed
+    LDA #SND_SHOT : JSR sound
+    LDA gmode : BNE quiet
+    JSR alarm
+.quiet
+    LDX aim : BMI done
+    \ damage falls with distance: 32 down to 8
+    LDA aimz : LSR A : LSR A : LSR A : EOR #&FF : SEC : ADC #32
+    CMP #8 : BCS strong
+    LDA #8
+.strong
+    LDY gmode : BEQ imphit
+    JMP nethit
+.imphit
+    JMP hurtimp
+.done
+    RTS
+}
+.addmove                        \ add a step of size speed in direction A
+{
+    INC moving
+    JSR sincos
+    LDA speed : JSR setmul
+    LDY cosm : JSR mul16 : LDX #0 : LDY coss : JSR add
+    LDY sinm : JSR mul16 : LDX #2 : LDY sins
+.add
+    CPY #&80 : BCS minus
+    ADC mvxl,X : STA mvxl,X : BCC ok : INC mvxh,X
+.ok RTS
+.minus
+    STA tmp3 : LDA mvxl,X : SBC tmp3 : STA mvxl,X : BCS ok : DEC mvxh,X
+    RTS
+}
+
+\ Move ex,ey by mvx,mvy, sliding along walls.  touch = highest tile met
+.trymove
+    LDA #0 : STA touch
+    LDX #0 : JSR axis
+    LDX #2
+.axis
+{
+    LDA mvxl,X : ORA mvxh,X : BEQ out
+    CLC : LDA exl,X : ADC mvxl,X : STA ul : LDA exh,X : ADC mvxh,X : STA uh
+    LDA mvxh,X : BMI neg
+    LDA ul : CLC : ADC #RADIUS : LDA uh : ADC #0 : JMP edge
+.neg
+    LDA ul : SEC : SBC #RADIUS : LDA uh : SBC #0
+.edge
+    STA tmp                     \ cell our leading edge would be in
+    TXA : EOR #2 : TAY : STY blockd
+    LDA exl,Y : CLC : ADC #RADIUS-4 : LDA exh,Y : ADC #0 : JSR probe : STA sidea
+    LDY blockd
+    LDA exl,Y : SEC : SBC #RADIUS-4 : LDA exh,Y : SBC #0 : JSR probe
+    ORA sidea : BNE out
+    LDA ul : STA exl,X : LDA uh : STA exh,X
+.out
+    RTS
+.probe
+    CPX #0 : BEQ alongx
+    STA tmp2 : LDA tmp : JMP look
+.alongx
+    LDY tmp : STY tmp2
+.look
+    JSR cellat
+    CMP touch : BCC less : STA touch
+.less
+    TAY : TYA
+    RTS
+.blockd EQUB 0
+.sidea EQUB 0
+}
+
+.hurtplayer                     \ lose A points
+{
+    STA tmp
+    LDA pdead : ORA wint : BNE out
+    CLC : LDA damage : ADC tmp : STA damage     \ medkits are too few to reach 256
+    LDA #8 : STA flasht
+    LDA #SND_HURT : JSR sound
+    SEC : LDA hp : SBC tmp : STA hp
+    BEQ die : BCS out
+.die
+    LDA #0 : STA hp
+    STA moving
+    LDA #&FF : STA pdead
+    LDA #100 : STA deadt
+    LDA #SND_DIE : JSR sound
+    LDA gmode : BNE out
+    LDX #MSG_DIED : JSR message
+.out
+    RTS
+}
+
+.dead                           \ we are dead: wait for the fire button
+{
+    LDA #10 : STA flasht
+    LDA deadt : BNE out
+    JSR firekey : BEQ out
+    LDA gmode : BEQ single
+    JSR spawn
+    LDA #18 : STA firet
+    RTS
+.single
+    \ back to the very beginning, 1-1
+    LDA #100 : STA hp : LDA #40 : STA ammo
+    LDA #0 : STA level : LDA #RAGE0 : STA rage : LDA #1 : STA round
+    JMP startlevel
+.out
+    RTS
+}
+
+\ --- Doors: open while anybody is beside them ------------------------------------------
+.doors
+{
+    LDX ndoors
+.each
+    DEX : BPL P%+5 : JMP out
+    LDA pxh : SEC : SBC doorx,X : CLC : ADC #1 : CMP #3 : BCS others
+    LDA pyh : SEC : SBC doory,X : CLC : ADC #1 : CMP #3 : BCC near
+.others
+    TXA : EOR frame : AND #7 : BNE notnear      \ an eighth of them each frame
+    LDY #NACT-1
+.actor
+    LDA otype,Y : BEQ nobody
+    LDA oxh,Y : SEC : SBC doorx,X : CLC : ADC #1 : CMP #3 : BCS nobody
+    LDA oyh,Y : SEC : SBC doory,X : CLC : ADC #1 : CMP #3 : BCS nobody
+    LDA otype,Y : CMP #T_CORPSE : BNE awake
+    LDA oxh,Y : CMP doorx,X : BNE nobody        \ but bodies jam them
+    LDA oyh,Y : CMP doory,X : BEQ near
+    BNE nobody
+.awake
+    CMP #T_IMP : BNE near : LDA ostate,Y : BNE near
+.nobody
+    DEY : BPL actor
+.notnear
+    LDA doort,X : BEQ each
+    SEC : SBC dt : BCS still : LDA #0
+.still
+    STA doort,X : BEQ P%+5 : JMP each
+    LDA #TILE_DOOR+&80 : JSR setdoor
+    JMP each
+.near
+    LDA doort,X : BNE already
+    LDA #0 : JSR setdoor
+    STX tmp : LDA #SND_DOOR : JSR sound : LDX tmp
+.already
+    LDA #DOORTIME : STA doort,X
+    JMP each
+.out
+    INC frame
+    RTS
+.setdoor
+    PHA
+    LDA doorx,X : STA tmp2 : LDA doory,X : JSR cellat
+    PLA : STA (p),Y
+    RTS
+.frame EQUB 0
+}
+
+\ --- Things to pick up --------------------------------------------------------------------
+.items
+{
+    LDX #NOBJ-1
+.each
+    LDA otype,X : BEQ next
+    LDA otime,X : BNE hidden
+    LDA oxh,X : CMP pxh : BNE notme
+    LDA oyh,X : CMP pyh : BNE notme
+    LDA pdead : BNE next
+    LDA otype,X : CMP #T_MED : BEQ med
+    LDA ammo : CMP #99 : BCS next
+    ADC #12 : CMP #100 : BCC most : LDA #99
+.most
+    STA ammo
+    BNE taken
+.med
+    LDA hp : CMP #100 : BCS next
+    ADC #25 : CMP #101 : BCC well : LDA #100
+.well
+    STA hp
+.taken
+    STX tmp : LDA #SND_ITEM : JSR sound : LDX tmp
+.gone
+    LDA gmode : BNE later
+    LDA #0 : STA otype,X
+.later
+    LDA #20 : STA otime,X       \ comes back in 20 seconds
+.next
+    DEX : CPX #NACT : BCS each
+    RTS
+.hidden
+    LDA second : BEQ next : DEC otime,X
+    JMP next
+.notme
+    LDA gmode : BEQ next
+    \ an opponent standing on it has taken it
+    LDY #NREM-1
+.other
+    LDA otype,Y : CMP #T_MARINE : BNE no
+    LDA oxh,Y : CMP oxh,X : BNE no
+    LDA oyh,Y : CMP oyh,X : BEQ gone
+.no
+    DEY : BPL other
+    BMI next
+}
+
+\ --- Timers and the colour of pain -----------------------------------------------------------
+.timers
+{
+    LDX #0
+    LDA firet : SEC : SBC dt : BCS f : TXA
+.f  STA firet
+    LDA deadt : SEC : SBC dt : BCS d : TXA
+.d  STA deadt
+    LDY #7                      \ black is black...
+    LDA flasht : BEQ calm
+    LDY #6                      \ ...or red
+    SEC : SBC dt : BCS s : TXA
+.s  STA flasht
+.calm
+    STY ULAPAL
+    LDA second : BEQ out
+    LDA #21 : LDX #0 : JSR OSBYTE               \ or the buffer fills, and beeps
+    LDX #0
+    LDA wint : BEQ nowin
+    DEC wint : BNE out
+    \ a new round
+    STX frags : LDA #3 : STA winok
+    JMP spawn
+.nowin
+    LDA winok : BEQ out : DEC winok
+.out
+    RTS
+}
+
+\ --- Sound ---------------------------------------------------------------------------------------
+SND_SHOT = 0 : SND_HURT = 4 : SND_IMP = 8 : SND_KILL = 12 : SND_DOOR = 16
+SND_ITEM = 20 : SND_FIRE = 24 : SND_DIE = 28
+.sound                          \ A = effect; keeps X
+{
+    STX keepx
+    JSR setenv                  \ keeps A
+    TAX : LDY #0
+.copy
+    LDA sounds,X : STA sndblk,Y : INY : LDA #0 : STA sndblk,Y
+    INX : INY : CPY #8 : BNE copy
+    LDX #LO(sndblk) : LDY #HI(sndblk) : LDA #7 : JSR OSWORD
+    LDX keepx
+    RTS
+.keepx EQUB 0
+}

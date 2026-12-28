@@ -1,0 +1,329 @@
+\ ===========================================================================
+\ The overlay: title page, tables and assets.  It runs once, then the screen
+\ buffers are cleared over it.
+\ ===========================================================================
+.init
+{
+    LDA #0 : STA gmode : STA level : STA firet : STA pdead
+    LDA #RAGE0 : STA rage : LDA #1 : STA round
+    LDA #100 : STA hp : LDA #40 : STA ammo
+    LDA #200 : LDX #0 : LDY #0 : JSR OSBYTE
+    LDA #229 : LDX #1 : LDY #0 : JSR OSBYTE     \ Escape is just a key
+    LDA #11 : LDX #0 : JSR OSBYTE               \ no auto-repeat
+    LDA #16 : LDX #0 : JSR OSBYTE               \ no analogue conversions
+    LDX #setenv_end-setenv-1
+.senv
+    LDA envsrc,X : STA setenv,X : DEX : BPL senv
+    LDX #7
+.sld
+    LDA slidesrc,X : STA slides,X : DEX : BPL sld
+    LDX #LO(title) : LDY #HI(title) : JSR print
+    \ which station are we?  Unanswered if there is no Econet
+    LDA #0 : STA netblk+1 : STA mystn : LDA #8 : STA netblk
+    LDX #LO(netblk) : LDY #HI(netblk) : LDA #&13 : JSR OSWORD
+    LDA netblk+1 : STA mystn : BEQ nonet
+    CMP #&FF : BEQ nonet
+    LDX #LO(netmenu) : LDY #HI(netmenu) : JSR print
+    LDA mystn
+    LDX #48 : SEC
+.h  INX : SBC #100 : BCS h : ADC #100 : PHA : DEX : TXA : JSR OSWRCH : PLA
+    LDX #48 : SEC
+.t  INX : SBC #10 : BCS t : ADC #10 : PHA : DEX : TXA : JSR OSWRCH : PLA
+    CLC : ADC #48 : JSR OSWRCH
+    JMP choose
+.nonet
+    LDA #0 : STA mystn
+    LDX #LO(nomenu) : LDY #HI(nomenu) : JSR print
+.choose
+    LDX #tick_end-tick-1
+.clock1
+    LDA ticksrc,X : STA tick,X : DEX : BPL clock1
+    LDX #showtime_end-showtime-1
+.clock2
+    LDA showsrc,X : STA showtime,X : DEX : BPL clock2
+    LDA #21 : LDX #0 : JSR OSBYTE
+    JSR tunestart
+.getkey
+    JSR tunekey
+    CMP #'1' : BEQ start
+    AND #&DF
+    CMP #'A' : BCC getkey : CMP #'D' : BCS getkey
+    LDX mystn : BEQ getkey
+    SEC : SBC #'A' : STA level
+    CLC : ADC #NETPORT : STA port
+    DEC gmode                                   \ &FF
+    JSR moveworkspace
+    LDX #copydm-copies : JSR copy
+    \ and the arena
+    LDY level : LDA arenalo,Y : STA p : LDA arenahi,Y : STA p+1
+    LDA #LO(levels) : STA t1 : LDA #HI(levels) : STA t1+1
+    LDX #2 : LDY #0
+.arena
+    LDA (p),Y : STA (t1),Y : INY
+    CPY #LEVSIZE-256 : BNE more : CPX #1 : BEQ start
+.more
+    CPY #0 : BNE arena : INC p+1 : INC t1+1 : DEX : BNE arena
+.start
+    JSR tunestop
+    LDX #copyall-copies : JSR copy
+    LDX #NACT-1 : LDA #0                        \ no opponents yet
+.none
+    STA otype,X : DEX : BPL none
+    LDX #0
+.env
+    TXA : PHA
+    CLC : ADC #LO(envelopes) : TAX : LDA #HI(envelopes) : ADC #0 : TAY
+    LDA #8 : JSR OSWORD
+    PLA : CLC : ADC #14 : TAX : CPX #56 : BNE env
+    SEI
+    LDA #LO(event) : STA EVENTV : LDA #HI(event) : STA EVENTV+1
+    CLI
+    LDA #14 : LDX #4 : JSR OSBYTE               \ count vertical syncs
+    LDA #0 : STA angl
+    LDA #&05 : STA m1l+1 : STA x1l+1 : STA y1l+1
+    LDA #&04 : STA m2l+1 : STA x2l+1 : STA y2l+1
+    LDA #&0A : STA m1h+1 : STA x1h+1 : STA y1h+1
+    LDA #&09 : STA m2h+1 : STA x2h+1 : STA y2h+1
+    LDX gmode : BEQ go
+    LDA vs : EOR mystn : ORA #1 : STA seed      \ start in different places
+    LDX #NRX-1
+.open
+    JSR listen : DEX : BPL open
+.go
+    LDX #lowtables_end-lowtables
+.low
+    LDA lowtables-1,X : STA mapcols,X : DEX : BNE low
+    LDX #HALF*2-1
+.wall
+    LDA walltable,X : STA walllo,X : DEX : BPL wall
+    LDX #31
+.snd
+    LDA soundtable,X : STA sounds,X : DEX : BPL snd
+    \ the second buffer is shown first, so blank it before changing mode
+    LDX #HI(SCREEN1) : LDA #0 : TAY : STA p
+.blank
+    STX p+1
+.blankpage
+    STA (p),Y : INY : BNE blankpage
+    INX : BPL blank
+    \ screen: 64 columns of 16 rows, MODE 2 pixels
+    LDX #13
+.crtcset
+    STX CRTC : LDA crtctab,X : STA CRTC+1 : DEX : BPL crtcset
+    LDA #154 : LDX #&F4 : JSR OSBYTE            \ video ULA, and the OS copy
+    LDX #15
+.pal
+    TXA : AND #7 : EOR #7 : STA tmp             \ colours 8-15 repeat 0-7
+    TXA : ASL A : ASL A : ASL A : ASL A : ORA tmp : STA ULAPAL
+    DEX : BPL pal
+    LDX #&FF : TXS
+    JMP game
+}
+
+\ A machine with the NFS but no disc interface keeps the NFS's two private
+\ pages below &1900, where our tables go.  Move them up to &1900.
+.moveworkspace
+{
+    LDX &9D : CPX #&19 : BCS fine
+    STX p+1
+    LDA #0 : STA p : STA t1 : TAY
+    LDA #&19 : STA t1+1
+    PHP : SEI
+    LDX #2
+.page
+    LDA (p),Y : STA (t1),Y : INY : BNE page
+    INC p+1 : INC t1+1 : DEX : BNE page
+    LDX #15 : LDA &9D
+.roms
+    CMP &0DF0,X : BNE other
+    LDA #&19 : STA &0DF0,X : LDA &9D
+.other
+    DEX : BPL roms
+    LDA #&19 : STA &9D : LDA #&1A : STA &9F
+    PLP
+.fine
+    RTS
+}
+
+.crtctab
+    EQUB 127, 64, 90, &28, 38, 0, VIEWROWS+2, 27, 1, 7, &20, 0, HI(SCREEN1/8), LO(SCREEN1/8)
+
+.walltable
+        FOR k, 1, HALF : EQUB LO(wallcode + (HALF-k)*WSIZE) : NEXT
+        FOR k, 1, HALF : EQUB HI(wallcode + (HALF-k)*WSIZE) : NEXT
+.lowtables
+    EQUB &03, &30, &0F, &0C, &3F, &33           \ brick tech door exit you ahead
+                                \ ceiling (two lines), floor (two lines)
+    EQUB &20,&10, &2A,&15       \ blue over grey
+    EQUB &00,&00, &08,&04       \ black over green
+    EQUB &22,&11, &02,&01       \ magenta over red
+        FOR l, 1, HALF : EQUB LO(vtab + l*(l-1)/2) : NEXT
+        FOR l, 0, NLEVELS-HALF-1 : EQUB LO(vtab + HALF*(HALF+1)/2 + l*HALF) : NEXT
+        FOR l, 1, HALF : EQUB HI(vtab + l*(l-1)/2) : NEXT
+        FOR l, 0, NLEVELS-HALF-1 : EQUB HI(vtab + HALF*(HALF+1)/2 + l*HALF) : NEXT
+.lowtables_end
+ASSERT lowtables_end-lowtables = &03D3-&0381
+.soundtable
+                                \ channel, envelope, pitch, length
+                                \ a slide below pitch 0 comes back as a squeal:
+                                \ envelope 2 falls by 60, 3 by 48
+    EQUB &10,1,5,8
+    EQUB &11,2,70,5
+    EQUB &12,2,100,5
+    EQUB &12,3,90,14
+    EQUB &13,4,4,12
+    EQUB &13,4,130,6
+    EQUB &10,1,6,8
+    EQUB &11,3,50,25
+.soundtable_end
+ASSERT soundtable_end-soundtable = 32
+
+.copy                           \ do the copies listed from copies+X
+{
+    LDA copies+4,X : BEQ done : STA tmp
+    LDA copies,X : STA p : LDA copies+1,X : STA p+1
+    LDA copies+2,X : STA t1 : LDA copies+3,X : STA t1+1
+    LDY #0
+.page
+    LDA (p),Y : STA (t1),Y : INY : BNE page
+    INC p+1 : INC t1+1 : DEC tmp : BNE page
+    TXA : CLC : ADC #5 : TAX
+    JMP copy
+.done
+    RTS
+}
+.copies                         \ from, to, pages
+.copydm
+    EQUW dmset, levels : EQUB HI(net_end-levels+255)
+    EQUW dmsprites, sprset : EQUB 5
+    EQUW 0,0 : EQUB 0
+.copyall
+    EQUW tsqlo, sqlo-256 : EQUB 3
+    EQUW tsqhi, sqhi-256 : EQUB 3
+    EQUW trec, reclo : EQUB 4
+    EQUW tvtab, vtab : EQUB 2
+    EQUW tvtab+&13C, vtab+&13C : EQUB 1         \ 572 bytes, ending at &18FB
+    EQUW 0,0 : EQUB 0
+
+.print                          \ string ending in &FF at YX
+{
+    STX p : STY p+1 : LDY #0
+.each
+    LDA (p),Y : CMP #&FF : BEQ done : JSR OSWRCH : INY : BNE each : INC p+1 : BNE each
+.done
+    RTS
+}
+
+MACRO DBL red, text
+    EQUB red,141 : EQUS text : EQUB 13,10, red,141 : EQUS text : EQUB 13,10
+ENDMACRO
+.title
+    EQUB 22,7, 23,1,0,0,0,0,0,0,0,0
+    EQUB 10, 129,157,131 : EQUB 141 : EQUS "         B e e B o o M" : EQUB 13,10
+    EQUB 129,157,131 : EQUB 141 : EQUS "         B e e B o o M" : EQUB 13,10
+    EQUB 13,10
+    EQUB 134 : EQUS "A dimension away from the staff room" : EQUB 13,10,10
+    EQUB 131,'1',135 : EQUS " Single player" : EQUB 13,10
+    EQUB &FF
+.netmenu
+    EQUB 131,'A',135 : EQUS " Econet deathmatch: The Pit" : EQUB 13,10
+    EQUB 131,'B',135 : EQUS " Econet deathmatch: Crossfire" : EQUB 13,10
+    EQUB 131,'C',135 : EQUS " Econet deathmatch: Duel" : EQUB 13,10,10
+    EQUB 130 : EQUS "Choose the same arena to meet. First" : EQUB 13,10
+    EQUB 130 : EQUS "to 10 frags wins. Up to 8 players." : EQUB 13,10,10
+    EQUB 31,0,16
+    EQUB 134 : EQUS "Cursor keys" : EQUB 135 : EQUS "turn and walk" : EQUB 13,10
+    EQUB 134 : EQUS "Z X        " : EQUB 135 : EQUS "sidestep" : EQUB 13,10
+    EQUB 134 : EQUS "SPACE      " : EQUB 135 : EQUS "fire (or RETURN)" : EQUB 13,10
+    EQUB 134 : EQUS "TAB        " : EQUB 135 : EQUS "scores" : EQUB 13,10
+    EQUB 134 : EQUS "SHIFT      " : EQUB 135 : EQUS "hold for map" : EQUB 13,10
+    EQUB 134 : EQUS "ESCAPE     " : EQUB 135 : EQUS "leave" : EQUB 13,10,10
+    EQUB 131 : EQUS "You are station " : EQUB &FF
+.nomenu
+    EQUB 10,129 : EQUS "No Econet here, so no deathmatch." : EQUB 13,10
+    EQUB 31,0,16
+    EQUB 134 : EQUS "Cursor keys" : EQUB 135 : EQUS "turn and walk" : EQUB 13,10
+    EQUB 134 : EQUS "Z X        " : EQUB 135 : EQUS "sidestep" : EQUB 13,10
+    EQUB 134 : EQUS "SPACE      " : EQUB 135 : EQUS "fire (or RETURN)" : EQUB 13,10
+    EQUB 134 : EQUS "SHIFT      " : EQUB 135 : EQUS "hold for map" : EQUB 13,10
+    EQUB 134 : EQUS "ESCAPE     " : EQUB 135 : EQUS "leave" : EQUB &FF
+
+INCLUDE "src/music.6502"
+
+.envelopes
+    EQUB 1,1, 0,0,0, 0,0,0, 126,LO(-5),LO(-2),LO(-4), 126,40
+    EQUB 2,1, LO(-3),LO(-3),0, 10,10,0, 126,LO(-4),0,LO(-8), 120,60
+    EQUB 3,&80+2, LO(-1),LO(-2),0, 30,9,0, 120,LO(-2),LO(-1),LO(-3), 120,60
+    EQUB 4,1, 8,0,8, 4,4,4, 100,0,0,LO(-10), 100,100
+
+.tsqlo INCBIN "build/t_sqlo.bin"
+.tsqhi INCBIN "build/t_sqhi.bin"
+.trec  INCBIN "build/t_rec.bin"
+.tvtab INCBIN "build/t_vtab.bin"
+.arenalo EQUB LO(dmlevels), LO(dmlevels+LEVSIZE), LO(dmlevels+LEVSIZE*2)
+.arenahi EQUB HI(dmlevels), HI(dmlevels+LEVSIZE), HI(dmlevels+LEVSIZE*2)
+.dmlevels INCBIN "build/lev_dm.bin"
+.dmsprites INCBIN "build/sp_mar.bin" : INCBIN "build/fl_dm.bin"
+
+\ --- The level clock, which runs in the network's buffers: single player only ---
+.ticksrc SKIP 32
+.showsrc SKIP 67
+.clock_end
+.envsrc SKIP 28
+.slidesrc
+    EQUB &80+5, 2,2,1           \ door: a low hum that climbs slowly, once
+    EQUB 1, 8,0,8               \ pickup: as in the envelope above
+.src_end
+ORG tick
+{
+    LDA second : BEQ out
+    INC secs
+    LDA secs : CMP #60 : BCC out
+    LDA #0 : STA secs : INC mins
+.out
+    LDX #NACT-1
+    RTS
+}
+.tick_end
+ASSERT tick_end-tick <= 32
+ORG showtime
+{
+    LDA #10*2 : STA cury : LDA #0 : STA curx
+    LDX #3
+.label
+    LDA emit,X : JSR putch : DEX : BPL label
+    LDA #11 : STA curx
+    LDA mins : JSR number2
+    LDA #':' : JSR putch
+    LDA secs : JSR number2
+.release
+    JSR firekey : BNE release
+    RTS
+.*putlevel                       \ the dash and the level, as in 1-3
+    LDA #'-' : JSR putch
+    LDX level : INX : TXA : JMP digit
+.emit EQUS "EMIT"               \ printed backwards
+}
+.showtime_end
+ASSERT showtime_end-showtime <= 67
+COPYBLOCK tick, tick_end, ticksrc
+COPYBLOCK showtime, showtime_end, showsrc
+\ --- Doors and pickups share envelope 4 (and a channel, so never sound together).
+\ Only the slide in pitch differs: its step length, then three slopes.
+ORG setenv
+{
+    PHA
+    LDY #3 : CMP #SND_DOOR : BEQ go
+    LDY #7 : CMP #SND_ITEM : BNE out
+.go
+    LDX #3
+.set
+    LDA slides,Y : STA ENV4,X : DEY : DEX : BPL set
+.out
+    PLA
+    RTS
+}
+.setenv_end
+ASSERT setenv_end-setenv <= 28
+COPYBLOCK setenv, setenv_end, envsrc
+ORG src_end

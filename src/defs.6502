@@ -1,0 +1,128 @@
+\ --- Machine -----------------------------------------------------------------
+OSBYTE = &FFF4 : OSWORD = &FFF1 : OSWRCH = &FFEE : OSRDCH = &FFE0
+EVENTV = &0220
+CRTC = &FE00 : ULAPAL = &FE21
+SCREEN0 = &4400 : SCREEN1 = &6200      \ 15 rows of 512 bytes each
+
+\ --- View --------------------------------------------------------------------
+VIEWROWS = 13                   \ character rows; the status bar has two more
+HALF = VIEWROWS*2                       \ rows (of two lines) above and below horizon
+
+\ --- Fixed tables ------------------------------------------------------------
+sqlo    = &0500                 \ F(x)=x*x/4 low;  valid from -256 to 511
+sqhi    = &0A00                 \ F(x) high
+map     = &0E00
+reclo   = &1200                 \ 65536/x
+rechi   = &1300
+neartab = &1400                 \ distance (in 1/64 cells) to height level
+fartab  = &1500                 \ distance (in 1/8 cells) to height level
+zbuf    = &1600                 \ 64 columns
+colh    = &1640                 \ 2 x 64: rows of wall now in each buffer
+vtab    = &16C0                 \ texel rows for each height level
+sintab  = vtab+507              \ 255*sin, 65 entries for a quarter turn
+NLEVELS = HALF+6                \ 26 exact heights then 6 close-ups
+
+
+RAGE0 = 4 : RAGESTEP = 4 : RAGEMAX = 36 \ a hit costs from rage+1 to rage+8
+LEVSIZE = 364                   \ bytes kept for each level
+
+\ --- Objects: 0-11 actors, 12-27 items ----------------------------------------
+NACT = 12 : NOBJ = 28 : NREM = 8 \ remote players use slots 0-7
+oxl = &0700 : oxh = &071C : oyl = &0738 : oyh = &0754
+otype = &0770 : ostate = &078C : ohp = &07A8 : otime = &07C4
+ostn = &07E0                    \ remote players only, 8 bytes each
+oseq = &07E8 : ofrags = &07F0 : oseen = &07F8
+T_NONE = 0 : T_IMP = 1 : T_CORPSE = 2 : T_MARINE = 3 : T_MED = 4 : T_AMMO = 5
+S_SLEEP = 0 : S_CHASE = 1 : S_ATTACK = 2 : S_PAIN = 3
+
+\ --- Page &0C -----------------------------------------------------------------
+vc      = &0C00                 \ 112: sprite texel for each screen line
+rxbuf   = &0C70                 \ NRX x 8 bytes
+NRX     = 6
+rxid    = &0CA0                 \ NRX
+netblk  = &0CA6                 \ 13: OSWORD block
+fontblk = &0CB4                 \ 9
+sndblk  = &0CBE                 \ 8
+spawns  = &0CC6                 \ 16: x,y pairs
+doort   = &0CD8                 \ 28: door timers
+oshot   = &0CF4                 \ 8: remote players' last shot counter
+kills   = &0CFC                 \ for the results screen
+left    = &0CFD                 \ imps still alive
+damage  = &0CFE
+secs    = &0CFF                 \ time spent on this level
+mins    = &0380
+doorx   = &0100                 \ 28: bottom of the stack page
+doory   = &011C                 \ 28
+
+\ --- The first 32 bytes of fartab are never looked up: variables ---------------
+pkt     = fartab                \ 8: the packet being read
+target  = fartab+8 : killer = fartab+9 : lasttx = fartab+10
+scorei  = fartab+11 : slot = fartab+12 : rxn = fartab+13
+vcc0    = fartab+14 : basel = fartab+15 : baseh = fartab+16
+seen    = fartab+17 : aimz = fartab+18 : range = fartab+19
+curx    = fartab+20 : cury = fartab+21 : ink = fartab+22 : shown = fartab+23
+drawn   = fartab+26 : speed = fartab+27 : second = fartab+28 : deadt = fartab+29
+hits    = fartab+30             \ sequence number in bits 4-7, damage in 0-3
+
+\ --- Cassette workspace, unused with a disc or a network: small tables ----------
+mapcols = &0380                 \ map colours, indexed by a tile with bit 7 set:
+                                \ so only bytes 1-6 of it, at &0381, matter
+levcols = &0387                 \ 12: ceiling and floor colours
+vlevlo  = &0393 : vlevhi = &03B3 \ 32 each: addresses in vtab
+\ --- and more of the stack page, above the sprite lists
+sounds  = &0174                 \ 32
+setenv  = &0194                 \ up to 28; the stack has been seen down to &01E7
+\ --- and the rest of the cassette workspace
+slides  = &03D3                 \ 8: see setenv
+ENV4    = &08F0                 \ where the OS keeps envelope 4
+
+\ --- In single player the network's buffers are idle, so the clock lives there --
+tick    = ostn                  \ up to 32 bytes
+showtime = rxbuf                \ up to 67, over rxid and netblk too
+
+\ --- Printer buffer ---
+walllo  = &0880 : wallhi = &0880+HALF   \ where wallcode starts for each height
+
+\ --- Zero page ----------------------------------------------------------------
+ORG 0
+.pxl SKIP 1 : .pxh SKIP 1 : .pyl SKIP 1 : .pyh SKIP 1   \ player position 8.8
+.angl SKIP 1 : .ang SKIP 1      \ heading, 256 = full turn, 0 = +x, clockwise
+.m1l SKIP 2 : .m1h SKIP 2 : .m2l SKIP 2 : .m2h SKIP 2   \ multiplier pointers
+.x1l SKIP 2 : .x1h SKIP 2 : .x2l SKIP 2 : .x2h SKIP 2   \ x fraction multiplier
+.y1l SKIP 2 : .y1h SKIP 2 : .y2l SKIP 2 : .y2h SKIP 2   \ y fraction multiplier
+.rdxl SKIP 1 : .rdxh SKIP 1 : .rdyl SKIP 1 : .rdyh SKIP 1 \ ray direction
+.stxl SKIP 1 : .stxh SKIP 1 : .styl SKIP 1 : .styh SKIP 1 \ its step per column
+.mx SKIP 1 : .my SKIP 1
+.ddxl SKIP 1 : .ddxh SKIP 1 : .ddyl SKIP 1 : .ddyh SKIP 1
+.sdxl SKIP 1 : .sdxh SKIP 1 : .sdyl SKIP 1 : .sdyh SKIP 1
+.quad SKIP 1 : .lastquad SKIP 1
+.mp SKIP 2 : .maphi SKIP 1 : .cell SKIP 1
+.tl SKIP 1 : .th SKIP 1
+.t1 SKIP 2 : .t2 SKIP 2         \ texture column, upper and lower half
+.col SKIP 1 : .rows SKIP 1 : .lastlev SKIP 1
+.jv SKIP 2 : .p SKIP 2 : .tmp SKIP 1 : .tmp2 SKIP 1 : .tmp3 SKIP 1
+.vcur SKIP HALF                 \ texel row for each view row, from horizon out
+.ceil1 SKIP 1 : .ceil2 SKIP 1 : .floor1 SKIP 1 : .floor2 SKIP 1
+.back SKIP 1                    \ high byte of the hidden buffer
+.wv SKIP 1                      \ buffer/half the drawing code now points at
+\ sprites
+.cosm SKIP 1 : .coss SKIP 1 : .sinm SKIP 1 : .sins SKIP 1
+.dxl SKIP 1 : .dxh SKIP 1 : .dyl SKIP 1 : .dyh SKIP 1
+.stepl SKIP 1 : .steph SKIP 1
+.ul SKIP 1 : .uh SKIP 1
+.sz SKIP 1 : .ys SKIP 1 : .ye SKIP 1 : .kext SKIP 1 : .nvis SKIP 1
+.sobj SKIP 1 : .aim SKIP 1 : .spofs SKIP 1
+\ game
+.vs SKIP 1 : .lastvs SKIP 1 : .dt SKIP 1 : .clock SKIP 1
+.exl SKIP 1 : .exh SKIP 1 : .eyl SKIP 1 : .eyh SKIP 1   \ entity being moved
+.mvxl SKIP 1 : .mvxh SKIP 1 : .mvyl SKIP 1 : .mvyh SKIP 1
+.touch SKIP 1 : .obj SKIP 1
+.gmode SKIP 1                   \ 0 single player, &FF deathmatch
+.level SKIP 1
+.round SKIP 1                   \ times round the levels, from 1
+.hp SKIP 1 : .ammo SKIP 1 : .firet SKIP 1
+.pdead SKIP 1                   \ &FF when dead
+.rage SKIP 1                    \ how hard imps hit: more each time round the levels
+.zp_end
+PRINT "zero page used to", ~zp_end
+ASSERT zp_end <= &90

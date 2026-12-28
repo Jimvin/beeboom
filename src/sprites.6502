@@ -1,0 +1,311 @@
+\ ===========================================================================
+\ Scaled sprites, clipped column by column against the z buffer
+\ ===========================================================================
+MAXVIS = 12
+vobj  = &0138 : vz = vobj+MAXVIS : vcc = vz+MAXVIS
+vstl  = vcc+MAXVIS : vsth = vstl+MAXVIS
+
+\ rd[tmp] += value[X] * A, where Y holds the sign of A in bit 7.
+\ value is dx or dy (X = 0 or 2), rd is rdx or rdy (tmp = 0 or 2)
+.sterm
+{
+    STY uh
+    JSR setmul
+    LDA dxh,X : EOR uh : STA uh
+    LDA dxh,X : BPL pos
+    SEC : LDA #0 : SBC dxl,X : TAY
+    LDA #0 : SBC dxh,X
+    JMP go
+.pos
+    LDY dxl,X
+.go
+    PHA : JSR mul16 : STA ul
+    PLA : TAY : JSR mul16
+    TAX : CLC : LDA tmp3 : ADC ul : STA tmp3 : TXA : ADC #0
+    LDY uh : LDX tmp
+    JMP addterm
+}
+
+.sprites
+    LDA #0 : STA nvis
+    LDA #&FF : STA aim
+    LDX #NOBJ-1
+.findloop
+    STX obj
+    LDA otype,X : BEQ nextobj1
+    CPX #NACT : BCC consider
+    LDA otime,X : BNE nextobj1          \ item waiting to reappear
+.consider
+    SEC
+    LDA oxl,X : SBC pxl : STA dxl
+    LDA oxh,X : SBC pxh : STA dxh
+    CLC : ADC #15 : CMP #30 : BCS nextobj1
+    SEC
+    LDA oyl,X : SBC pyl : STA dyl
+    LDA oyh,X : SBC pyh : STA dyh
+    CLC : ADC #15 : CMP #30 : BCS nextobj1
+    LDA #0 : STA rdxl : STA rdxh : STA rdyl : STA rdyh
+    \ depth = dx cos + dy sin
+    STA tmp
+    LDX #0 : LDA cosm : LDY coss : JSR sterm
+    LDX #2 : LDA sinm : LDY sins : JSR sterm
+    LDA rdxh : BMI nextobj1
+    BNE farenough
+    LDA rdxl : BMI near1                \ at least half a cell in front
+.nextobj1
+    JMP nextobj
+.farenough
+    CMP #16 : BCS nextobj1
+.near1
+    \ sideways = dy cos - dx sin
+    LDA #2 : STA tmp
+    LDX #2 : LDA cosm : LDY coss : JSR sterm
+    LDX #0 : LDA sins : EOR #&80 : TAY : LDA sinm : JSR sterm
+    \ (uh,ul) = its magnitude; far outside the view if > depth + 0.6
+    LDA rdyh : BPL latpos
+    SEC : LDA #0 : SBC rdyl : STA ul : LDA #0 : SBC rdyh : STA uh
+    JMP lat
+.latpos
+    STA uh : LDA rdyl : STA ul
+.lat
+    SEC : LDA ul : SBC rdxl : TAX : LDA uh : SBC rdxh
+    BMI inview
+    BNE nextobj1
+    CPX #160 : BCS nextobj1
+.inview
+    LDY nvis : CPY #MAXVIS : BCS nextobj1
+    LDA obj : STA vobj,Y
+    \ z in the units of zbuf: depth * 1.297 / 16
+{
+    LDA rdxh : STA tmp : LDA rdxl
+    LSR tmp : ROR A : LSR tmp : ROR A : LSR tmp : ROR A : LSR tmp : ROR A
+    STA tmp : LSR A : LSR A : STA tmp2 : LSR A : LSR A : LSR A
+    CLC : ADC tmp2 : ADC tmp : BCC ok : LDA #&FF
+.ok
+    STA vz,Y
+}
+    \ texels per column = depth * 0.4
+    LDA #102 : JSR setmul
+    LDY rdxl : JSR mul16 : STA tmp
+    LDY rdxh : JSR mul16 : TAX
+    LDY nvis
+    CLC : LDA tmp3 : ADC tmp : STA vstl,Y
+    TXA : ADC #0 : STA vsth,Y
+    \ column offset = sideways * 40 / depth.  Normalise depth to 8 bits
+{
+    LDX #0 : LDA rdxh : STA tmp2 : LDA rdxl : LDY tmp2 : BEQ normal
+.norm
+    INX : LSR tmp2 : ROR A : LDY tmp2 : BNE norm
+.normal
+    TAY
+    LDA rechi,Y : STA tmp2 : LDA reclo,Y
+    LSR tmp2 : ROR A : LSR tmp2 : ROR A : STA tmp
+    LSR A : LSR A : CLC : ADC tmp       \ 20480/depth
+    JSR setmul
+    LDY ul : JSR mul16 : STA tmp
+    LDY uh : JSR mul16 : STA tmp2
+    CLC : LDA tmp3 : ADC tmp : BCC shift : INC tmp2
+.shift
+    LSR tmp2 : ROR A : DEX : BPL shift
+    LDY nvis
+    LDX rdyh : BMI left
+    CLC : ADC #32 : JMP store
+.left
+    EOR #&FF : CLC : ADC #32            \ 31 - offset
+.store
+    STA vcc,Y
+}
+    INC nvis
+.nextobj
+    LDX obj : DEX : BMI drawlist
+    JMP findloop
+
+\ Draw them, furthest first
+.drawlist
+{
+    LDX nvis : BEQ alldone
+    LDA #0 : STA tmp : LDY #&FF
+    DEX
+.pick
+    LDA vobj,X : BMI next               \ already drawn
+    LDA vz,X : CMP tmp : BCC next
+    STA tmp : TXA : TAY
+.next
+    DEX : BPL pick
+    TYA : BMI alldone
+    JSR drawone
+    JMP drawlist
+.alldone
+    RTS
+}
+
+.drawone
+    LDA vz,Y : STA sz
+    LDA vcc,Y : STA vcc0
+    LDA vstl,Y : STA stepl : LDA vsth,Y : STA steph
+    LDA vobj,Y : TAX : STX sobj
+    LDA #&FF : STA vobj,Y
+    \ choose the picture
+{
+    LDY #&FF                            \ in case it is not a target
+    LDA otype,X
+    CMP #T_CORPSE : BEQ corpse
+    CMP #T_MED : BEQ med
+    CMP #T_AMMO : BEQ ammo
+    LDA ostate,X
+    CMP #S_ATTACK : BEQ attack
+    CMP #S_CHASE : BNE stand
+    TXA : ASL A : ASL A : ADC clock : AND #8 : BEQ stand
+    LDA #SPR_WALK2 : BNE full
+.attack
+    LDA #SPR_ATTACK : BNE full
+.stand
+    LDA #SPR_WALK1
+.full
+    STA sprpage : LDA #16 : STA spofs
+    LDA #0 : BEQ chosen
+.corpse
+    LDA #SPR_DEADMED : LDX #0 : BEQ half
+.med
+    LDA #SPR_DEADMED : LDX #16 : BNE half
+.ammo
+    LDA #SPR_AMMOGUN : LDX #0
+.half
+    STA sprpage : STX spofs : STY sobj
+    LDA #&80
+.chosen
+    STA ys                              \ bit 7: only below the horizon
+}
+    \ which texel row goes on each line, from the horizon outwards
+{
+    LDA steph : LSR A : STA uh : LDA stepl : ROR A : STA ul
+    LDX #HALF*2 : LDY #HALF*2-2
+.row
+    LDA uh : CMP #16 : BCS end
+    ADC spofs : STA vc,X
+    LDA uh : EOR #15 : STA vc,Y
+    CLC : LDA ul : ADC stepl : STA ul : LDA uh : ADC steph : STA uh
+    INX : INX : DEY : DEY
+    CPX #HALF*4 : BNE row
+.end
+    STX ye
+    INY : INY
+    LDA ys : BPL full : LDY #HALF*2
+.full
+    STY ys
+}
+    \ fall through
+
+\ Draw the columns of a sprite centred on column vcc0
+.drawcols
+{
+    \ screen address, less the line number that Y will supply
+    LDA ys : LSR A : LSR A : LSR A : STA tmp
+    LDX #0 : ASL A : CLC : ADC back
+    LDY tmp : BEQ top
+    SEC : SBC #1 : PHA
+    TYA : ASL A : ASL A : ASL A : EOR #&FF : CLC : ADC #1 : TAX
+    PLA
+.top
+    STX basel : STA baseh
+    LDA ye : SEC : SBC #HALF*2 : LSR A : STA kext
+    LDA #0 : STA seen
+    \ rightwards from the middle
+    LDA steph : LSR A : STA uh : LDA stepl : ROR A : STA ul
+    LDA uh : CLC : ADC #4 : STA uh
+    LDA vcc0 : STA col
+.right
+    LDA uh : CMP #8 : BCS rdone
+    JSR drawcol
+    CLC : LDA ul : ADC stepl : STA ul : LDA uh : ADC steph : STA uh
+    INC col : JMP right
+.rdone
+    \ leftwards
+    LDA steph : LSR A : STA uh : LDA stepl : ROR A : STA ul
+    SEC : LDA #0 : SBC ul : STA ul : LDA #4 : SBC uh : STA uh
+    LDX vcc0 : DEX : STX col
+.left
+    LDA uh : BMI ldone
+    JSR drawcol
+    SEC : LDA ul : SBC stepl : STA ul : LDA uh : SBC steph : STA uh
+    DEC col : JMP left
+.ldone
+    \ an imp that can be seen can see you
+    LDX sobj : BMI done
+    LDA seen : BEQ done
+    LDA otype,X : CMP #T_IMP : BNE done
+    LDA ostate,X : BNE done
+    LDA #S_CHASE : STA ostate,X
+.done
+    RTS
+}
+
+.drawcol
+{
+    LDX col : CPX #64 : BCS out
+    LDA zbuf,X : CMP sz : BCC out
+    INC seen
+    \ this much of the column must be repainted next time
+    TXA : ORA backofs : TAY
+    LDA colh,Y : CMP kext : BCS deep
+    LDA kext : STA colh,Y
+.deep
+    \ under the crosshair?  The nearest is drawn last, so it wins
+    LDA sobj : BMI noaim
+    CPX #32 : BEQ hit : CPX #31 : BNE noaim
+.hit
+    STA aim : LDA sz : STA aimz
+.noaim
+    LDA uh : ASL A : ASL A : ASL A : ASL A : ASL A : STA src+1
+    LDA #0 : STA tmp
+    TXA : ASL A : ASL A : ASL A : ROL tmp
+    CLC : ADC basel : STA p : LDA tmp : ADC baseh : STA p+1
+    LDY ys
+.line
+    LDX vc,Y
+.*src
+    LDA &FF00,X : BEQ clear
+    STA (p),Y : INY : STA (p),Y : INY
+.next
+    CPY ye : BEQ out
+    TYA : AND #7 : BNE line
+    LDA p : CLC : ADC #LO(504) : STA p : LDA p+1 : ADC #HI(504) : STA p+1
+    BNE line
+.clear
+    INY : INY : BNE next
+.out
+    RTS
+}
+sprpage = src+2
+
+\ The gun, its muzzle flash, and the crosshair
+.gun
+{
+    LDA pdead : BNE none
+    LDA #&FF : STA sobj
+    LDA #0 : STA sz : STA stepl
+    LDA #1 : STA steph
+    LDA #32 : STA vcc0
+    LDA firet : CMP #10 : BCC noflash
+    LDA #SPR_FLASH : LDX #0 : LDY #VIEWROWS*8-54 : JSR still
+    JMP held
+.noflash
+    LDA moving : BEQ held
+    LDA clock : AND #16 : BEQ held
+    INC vcc0
+.held
+    LDA #SPR_AMMOGUN : LDX #16 : LDY #VIEWROWS*8-32 : JSR still
+    \ crosshair
+    LDA back : CLC : ADC #((HALF*2-2) DIV 8)*2+1 : STA p+1
+    LDA #0 : STA p
+    LDY #(HALF*2-2) MOD 8 : LDA #&2A : STA (p),Y
+.none
+    RTS
+.still                              \ picture A+X at line Y, not scaled
+    STA sprpage : STY ys
+.fill
+    TXA : STA vc,Y : INX : INY : INY
+    TXA : AND #15 : BNE fill
+    STY ye
+    JMP drawcols
+}

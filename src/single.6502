@@ -1,0 +1,184 @@
+\ ===========================================================================
+\ Single player only: the imps.  In a deathmatch net.6502 takes this place.
+\ ===========================================================================
+
+\ The results, then the next level (after the last, the first again)
+.nextlevel
+{
+    JSR clearscreen
+    LDA #7 : STA ULAPAL                         \ in case we were being hurt
+    LDA #&0F : STA ink
+    LDX #MSG_COMPLETE : LDA level : CMP #2 : BNE title : LDX #MSG_ESCAPED
+.title
+    LDA #2*2 : JSR putline
+    \ which one it was, as in 1-3
+    LDA #0 : STA cury : LDA #6 : STA curx
+    LDA round : CMP #10 : BCC short
+    JSR number2 : JMP dash
+.short
+    JSR digit
+.dash
+    JSR putlevel
+    LDA #13*2 : STA cury : LDA #3 : STA curx
+    LDX #MSG_DIED+6 : JSR putrest               \ "PRESS FIRE"
+    LDA #&3F : STA ink
+    LDY #2
+.line
+    STY tmp3
+    LDX lines,Y : LDA lines+3,Y : JSR putline
+    LDY tmp3 : LDA kills,Y
+    LDX #13 : JSR number
+    LDY tmp3 : DEY : BPL line
+    JSR showtime                \ which also waits for fire to be let go
+.press
+    JSR firekey : BEQ press
+    LDX level : INX : CPX #3 : BNE ok
+    \ all the way round: from now on the imps hit harder
+    LDA rage : ADC #RAGESTEP-1                  \ carry is set
+    CMP #RAGEMAX+1 : BCS most : STA rage
+.most
+    INC round
+    LDX #0
+.ok
+    STX level
+    JMP startlevel
+.lines
+    EQUB MSG_KILLED, MSG_REMAIN, MSG_DAMAGE, 4*2, 6*2, 8*2
+}
+
+\ --- Imps -----------------------------------------------------------------------------
+.alarm                          \ gunfire wakes every imp within 8 cells
+{
+    LDX #NACT-1
+.each
+    LDA otype,X : CMP #T_IMP : BNE next
+    LDA ostate,X : BNE next
+    LDA oxh,X : SEC : SBC pxh : CLC : ADC #8 : CMP #17 : BCS next
+    LDA oyh,X : SEC : SBC pyh : CLC : ADC #8 : CMP #17 : BCS next
+    LDA #S_CHASE : STA ostate,X
+.next
+    DEX : BPL each
+    RTS
+}
+.hurtimp                        \ imp X loses A points
+{
+    STA tmp
+    LDA ohp,X : SEC : SBC tmp : STA ohp,X
+    BEQ kill : BCC kill
+    LDA #S_PAIN : STA ostate,X : LDA #12 : STA otime,X
+    LDA #SND_IMP : JMP sound
+.kill
+    LDA #T_CORPSE : STA otype,X
+    DEC left : INC kills
+    LDA #SND_KILL : JMP sound
+}
+.imps
+{
+    JSR tick                    \ leaves X = NACT-1
+.each
+    STX obj
+    LDA otype,X : CMP #T_IMP : BNE next
+    LDA ostate,X : BEQ next
+    JSR imp
+    LDX obj
+.next
+    DEX : BPL each
+    RTS
+}
+.imp
+{
+    LDA oxl,X : STA exl : LDA oxh,X : STA exh
+    LDA oyl,X : STA eyl : LDA oyh,X : STA eyh
+    LDA otime,X : SEC : SBC dt : BCS running : LDA #0
+.running
+    STA otime,X
+    TAY
+    LDA ostate,X
+    CMP #S_CHASE : BEQ chase
+    CPY #0 : BNE wait
+    CMP #S_ATTACK : BNE recover
+    \ throw: the further away, the more likely to miss
+    LDA #SND_FIRE : JSR sound
+    JSR sight : BCS recover
+    LDA range : ASL A : ASL A : ASL A : ASL A : STA tmp
+    JSR rnd : CMP #40 : BCC recover
+    CMP tmp : BCC recover
+    AND #7 : ADC rage : JSR hurtplayer
+.recover
+    LDX obj
+    LDA #S_CHASE : STA ostate,X
+.think
+    JSR rnd : AND #63 : ADC #30 : STA otime,X
+.wait
+    RTS
+.chase
+    CPY #0 : BNE move
+    JSR sight : LDX obj : BCS lost
+    LDA #S_ATTACK : STA ostate,X : LDA #22 : STA otime,X
+    RTS
+.lost
+    JSR think
+.move
+    \ step towards the player along each axis, unless close already
+    JSR delta
+    LDA range : BEQ wait
+    LDX #2
+.axis
+    LDA dt : ASL A : ASL A : ADC dt : STA mvxl,X
+    LDA #0 : STA mvxh,X
+    LDA dxh,X : BMI minus
+    BNE next
+    LDA dxl,X : CMP #48 : BCS next
+    LDA #0 : STA mvxl,X
+    BEQ next
+.minus
+    SEC : LDA #0 : SBC mvxl,X : STA mvxl,X : LDA #0 : SBC #0 : STA mvxh,X
+.next
+    DEX : DEX : BPL axis
+    JSR trymove
+    LDX obj
+    LDA exl : STA oxl,X : LDA exh : STA oxh,X
+    LDA eyl : STA oyl,X : LDA eyh : STA oyh,X
+    RTS
+}
+\ dx,dy = player - ex,ey; range = whole cells apart, the greater way
+.delta
+{
+    SEC
+    LDA pxl : SBC exl : STA dxl : LDA pxh : SBC exh : STA dxh
+    SEC
+    LDA pyl : SBC eyl : STA dyl : LDA pyh : SBC eyh : STA dyh
+    LDA dxh : BPL px : EOR #&FF
+.px
+    STA range
+    LDA dyh : BPL py : EOR #&FF
+.py
+    CMP range : BCC less : STA range
+.less
+    RTS
+}
+\ Is there a clear line from ex,ey to the player?  Carry clear if so
+.sight
+{
+    JSR delta
+    LDA range : CMP #14 : BCS out
+    LDX #2
+.divide
+    LDY #4
+.shift
+    LDA dxh,X : CMP #&80 : ROR A : STA dxh,X : ROR dxl,X : DEY : BNE shift
+    DEX : DEX : BPL divide
+    LDX #3
+.copy
+    LDA exl,X : STA sdxl,X : DEX : BPL copy
+    LDX #15
+.along
+    CLC : LDA sdxl : ADC dxl : STA sdxl : LDA sdxh : ADC dxh : STA sdxh : STA tmp2
+    CLC : LDA sdyl : ADC dyl : STA sdyl : LDA sdyh : ADC dyh : STA sdyh
+    JSR cellat : SEC : BNE out
+    DEX : BNE along
+    CLC
+.out
+    RTS
+}
+
